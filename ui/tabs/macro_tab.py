@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QAbstractSpinBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -66,14 +68,15 @@ class MacroTab(QWidget):
         profile_sec = PanelSection(self)
         prof_lay = QHBoxLayout(profile_sec)
         prof_lay.setContentsMargins(10, 5, 10, 5)
-        prof_lay.setSpacing(6)
+        prof_lay.setSpacing(4)
 
         prof_lbl = QLabel("ПРОФИЛЬ", profile_sec)
         prof_lbl.setObjectName("sectionTitle")
         prof_lay.addWidget(prof_lbl)
 
         self.profile_combo = QComboBox(profile_sec)
-        self.profile_combo.setMinimumWidth(120)
+        self.profile_combo.setMinimumWidth(72)
+        self.profile_combo.setToolTip("Выбрать сохранённый профиль макроса")
         self.profile_combo.currentTextChanged.connect(self._on_profile_selected)
         prof_lay.addWidget(self.profile_combo, 1)
 
@@ -85,11 +88,13 @@ class MacroTab(QWidget):
         prof_lay.addWidget(self.dirty_lbl)
 
         self.btn_create = self._make_icon_btn("plus", "Создать профиль", self._create_profile, profile_sec)
-        self.btn_save = self._make_icon_btn("save", "Сохранить профиль", self._save_profile, profile_sec)
+        self.btn_save = self._make_icon_btn("save", "Сохранить профиль (Ctrl+S)", self._save_profile, profile_sec)
         self.btn_rename = self._make_icon_btn("edit", "Переименовать профиль", self._rename_profile, profile_sec)
+        self.btn_import = self._make_icon_btn("import", "Импорт профиля (.json)", self._import_profile, profile_sec)
+        self.btn_export = self._make_icon_btn("export", "Экспорт профиля (.json)", self._export_profile, profile_sec)
         self.btn_delete = self._make_icon_btn("trash", "Удалить профиль", self._delete_profile, profile_sec, danger=True)
 
-        for btn in (self.btn_create, self.btn_save, self.btn_rename, self.btn_delete):
+        for btn in (self.btn_create, self.btn_save, self.btn_rename, self.btn_import, self.btn_export, self.btn_delete):
             prof_lay.addWidget(btn)
         root.addWidget(profile_sec)
 
@@ -101,6 +106,7 @@ class MacroTab(QWidget):
 
         self.btn_record = QPushButton("Запись [F6]", transport_sec)
         self.btn_record.setObjectName("recordBtn")
+        self.btn_record.setToolTip("Начать или остановить запись действий клавиатуры и мыши")
         self.btn_record.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_record.setFixedHeight(30)
         self.btn_record.clicked.connect(self.controller.toggle_recording)
@@ -108,6 +114,7 @@ class MacroTab(QWidget):
 
         self.btn_play = QPushButton("Пуск [F7]", transport_sec)
         self.btn_play.setObjectName("playBtn")
+        self.btn_play.setToolTip("Запустить воспроизведение шагов текущего макроса")
         self.btn_play.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_play.setFixedHeight(30)
         self.btn_play.clicked.connect(self.controller.start_playback)
@@ -115,6 +122,7 @@ class MacroTab(QWidget):
 
         self.btn_stop = QPushButton("Стоп [F8]", transport_sec)
         self.btn_stop.setObjectName("stopBtn")
+        self.btn_stop.setToolTip("Остановить запись, воспроизведение, Anti-AFK и автокликер")
         self.btn_stop.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_stop.setFixedHeight(30)
         self.btn_stop.clicked.connect(self.controller.stop_all)
@@ -135,12 +143,14 @@ class MacroTab(QWidget):
         self.loops_spin.setRange(1, 9999)
         self.loops_spin.setValue(1)
         self.loops_spin.setFixedWidth(52)
+        self.loops_spin.setToolTip("Количество циклов воспроизведения макроса")
         self.loops_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.loops_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.loops_spin.editingFinished.connect(self._on_options_edited)
         line1.addWidget(self.loops_spin)
 
         self.infinite_switch = AnimatedToggleSwitch(opts_sec, checked=False, width=34, height=18)
+        self.infinite_switch.setToolTip("Бесконечный повтор до ручной остановки")
         self.infinite_switch.toggled.connect(self._on_infinite_toggled)
         line1.addWidget(self.infinite_switch)
         line1.addWidget(self._muted_lbl("∞", opts_sec))
@@ -153,6 +163,7 @@ class MacroTab(QWidget):
         self.speed_spin.setSingleStep(0.1)
         self.speed_spin.setValue(1.0)
         self.speed_spin.setFixedWidth(54)
+        self.speed_spin.setToolTip("Множитель скорости воспроизведения (1.0 = оригинал)")
         self.speed_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.speed_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.speed_spin.editingFinished.connect(self._on_options_edited)
@@ -164,12 +175,14 @@ class MacroTab(QWidget):
         line2.setSpacing(6)
 
         self.randomize_switch = AnimatedToggleSwitch(opts_sec, checked=True, width=32, height=17)
+        self.randomize_switch.setToolTip("Случайный разброс задержек ±15% (анти-детект)")
         self.randomize_switch.toggled.connect(self._on_options_edited)
         line2.addWidget(self.randomize_switch)
         line2.addWidget(self._muted_lbl("±15%", opts_sec))
 
         line2.addSpacing(4)
         self.record_move_switch = AnimatedToggleSwitch(opts_sec, checked=True, width=32, height=17)
+        self.record_move_switch.setToolTip("Записывать движения курсора мыши")
         self.record_move_switch.toggled.connect(self._on_options_edited)
         line2.addWidget(self.record_move_switch)
         line2.addWidget(self._muted_lbl("Мышь", opts_sec))
@@ -204,7 +217,7 @@ class MacroTab(QWidget):
         self.steps_table.verticalHeader().setDefaultSectionSize(21)
         self.steps_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.steps_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.steps_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.steps_table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked)
         self.steps_table.setShowGrid(False)
 
         header = self.steps_table.horizontalHeader()
@@ -216,6 +229,16 @@ class MacroTab(QWidget):
         self.steps_table.setColumnWidth(1, 84)
         self.steps_table.setColumnWidth(3, 66)
         self.steps_table.itemSelectionChanged.connect(self._on_step_selected)
+        self.steps_table.cellDoubleClicked.connect(self._on_cell_double_clicked)
+        self.steps_table.itemChanged.connect(self._on_table_item_changed)
+        self.steps_table.setToolTip("Двойной клик по задержке — быстрая правка; по шагу — редактор. Del, Ctrl+D, Alt+↑/↓")
+
+        QShortcut(QKeySequence(Qt.Key.Key_Delete), self.steps_table, self._delete_selected_steps, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence("Ctrl+D"), self.steps_table, self._duplicate_selected_steps, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence("Alt+Up"), self.steps_table, lambda: self._move_selected_step(-1), context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence("Alt+Down"), self.steps_table, lambda: self._move_selected_step(1), context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        QShortcut(QKeySequence("Ctrl+S"), self, self._save_profile, context=Qt.ShortcutContext.WidgetWithChildrenShortcut)
+
         table_lay.addWidget(self.steps_table, 1)
 
         edit_row = QHBoxLayout()
@@ -228,25 +251,27 @@ class MacroTab(QWidget):
         self.delay_spin.setSingleStep(0.05)
         self.delay_spin.setValue(0.05)
         self.delay_spin.setFixedWidth(72)
+        self.delay_spin.setToolTip("Новая задержка (в секундах) для выбранных шагов")
         self.delay_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.delay_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         edit_row.addWidget(self.delay_spin)
 
         self.btn_apply_delay = QPushButton("Прим.", table_sec)
+        self.btn_apply_delay.setToolTip("Применить задержку к выбранным шагам")
         self.btn_apply_delay.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply_delay.setFixedHeight(25)
         self.btn_apply_delay.clicked.connect(self._apply_delay_edit)
         edit_row.addWidget(self.btn_apply_delay)
 
         self.btn_move_up = QPushButton("↑", table_sec)
-        self.btn_move_up.setToolTip("Переместить шаг вверх")
+        self.btn_move_up.setToolTip("Переместить выбранные шаги вверх (Alt+↑)")
         self.btn_move_up.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_move_up.setFixedSize(26, 25)
         self.btn_move_up.clicked.connect(lambda: self._move_selected_step(-1))
         edit_row.addWidget(self.btn_move_up)
 
         self.btn_move_down = QPushButton("↓", table_sec)
-        self.btn_move_down.setToolTip("Переместить шаг вниз")
+        self.btn_move_down.setToolTip("Переместить выбранные шаги вниз (Alt+↓)")
         self.btn_move_down.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_move_down.setFixedSize(26, 25)
         self.btn_move_down.clicked.connect(lambda: self._move_selected_step(1))
@@ -282,6 +307,7 @@ class MacroTab(QWidget):
         tools_row.addStretch(1)
 
         self.btn_del_step = QPushButton("Удалить", table_sec)
+        self.btn_del_step.setToolTip("Удалить выбранные шаги (Del)")
         self.btn_del_step.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_del_step.setFixedHeight(25)
         self.btn_del_step.clicked.connect(self._delete_selected_steps)
@@ -289,6 +315,7 @@ class MacroTab(QWidget):
 
         self.btn_clear_steps = QPushButton("Очистить", table_sec)
         self.btn_clear_steps.setObjectName("dangerBtn")
+        self.btn_clear_steps.setToolTip("Удалить все шаги текущего макроса")
         self.btn_clear_steps.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_clear_steps.setFixedHeight(25)
         self.btn_clear_steps.clicked.connect(self._clear_steps)
@@ -384,6 +411,8 @@ class MacroTab(QWidget):
                 self.btn_create,
                 self.btn_save,
                 self.btn_rename,
+                self.btn_import,
+                self.btn_export,
                 self.btn_delete,
                 self.btn_apply_delay,
                 self.btn_move_up,
@@ -422,9 +451,6 @@ class MacroTab(QWidget):
                 self.refresh_profiles(self.service.current_profile_name)
 
         if self.service.is_dirty:
-            def _cancel_restore() -> None:
-                self.refresh_profiles(self.service.current_profile_name)
-
             self.modal.ask_confirm(
                 "Несохранённые изменения",
                 f"Переключиться на «{name}» без сохранения текущего профиля?",
@@ -509,6 +535,46 @@ class MacroTab(QWidget):
             on_confirm=_confirm,
         )
 
+    def _export_profile(self) -> None:
+        if not self.service.steps and not self.service.current_profile_name:
+            self.controller.toastRequested.emit("Нет данных для экспорта", "warning")
+            return
+        default_name = f"{self.service.current_profile_name or 'macro'}.json"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Экспорт профиля макроса",
+            default_name,
+            "JSON профили (*.json)",
+        )
+        if not path:
+            return
+        try:
+            dest = self.service.export_profile(path)
+            self.controller.toastRequested.emit(f"Экспортировано: {dest.name}", "success")
+        except Exception as exc:
+            self.controller.toastRequested.emit(f"Ошибка экспорта: {exc}", "error")
+
+    def _import_profile(self) -> None:
+        if self.service.is_recording or self.service.is_playing:
+            self.controller.toastRequested.emit("Остановите запись или воспроизведение", "warning")
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Импорт профиля макроса",
+            "",
+            "JSON профили (*.json)",
+        )
+        if not path:
+            return
+        try:
+            name = self.service.import_profile(path)
+            self._last_synced_revision = self.service.state_revision
+            self.refresh_profiles(name)
+            self.rebuild_steps_table()
+            self.controller.toastRequested.emit(f"Импортирован профиль «{name}»", "success")
+        except Exception as exc:
+            self.controller.toastRequested.emit(f"Ошибка импорта: {exc}", "error")
+
     def _on_infinite_toggled(self, checked: bool) -> None:
         self.loops_spin.setEnabled(not checked)
         self._on_options_edited()
@@ -529,12 +595,20 @@ class MacroTab(QWidget):
         row = self.steps_table.rowCount()
         self.steps_table.insertRow(row)
 
+        ro_flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
         num_item = QTableWidgetItem(str(idx + 1))
         num_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        num_item.setFlags(ro_flags)
+
         act_item = QTableWidgetItem(STEP_TYPE_LABELS.get(str(step.get("type")), str(step.get("type"))))
+        act_item.setFlags(ro_flags)
+
         param_item = QTableWidgetItem(format_step_params(step))
+        param_item.setFlags(ro_flags)
+
         delay_item = QTableWidgetItem(f"{float(step.get('delay', 0.0)):.4f}")
         delay_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        delay_item.setFlags(ro_flags | Qt.ItemFlag.ItemIsEditable)
 
         self.steps_table.setItem(row, 0, num_item)
         self.steps_table.setItem(row, 1, act_item)
@@ -542,6 +616,8 @@ class MacroTab(QWidget):
         self.steps_table.setItem(row, 3, delay_item)
 
     def rebuild_steps_table(self) -> None:
+        prev_syncing = self._syncing
+        self._syncing = True
         self.steps_table.setUpdatesEnabled(False)
         try:
             self.steps_table.setRowCount(0)
@@ -549,6 +625,7 @@ class MacroTab(QWidget):
                 self._append_row(idx, step)
         finally:
             self.steps_table.setUpdatesEnabled(True)
+            self._syncing = prev_syncing
         self.steps_badge.setText(f"{len(self.service.steps)} ШАГ.")
 
     def _on_recorded_batch(self, batch: list[dict[str, Any]]) -> None:
@@ -596,21 +673,83 @@ class MacroTab(QWidget):
             return
         raw_val = float(self.delay_spin.value())
         updated = self.service.update_step_delay(rows, raw_val)
-        for row in rows:
-            item = self.steps_table.item(row, 3)
-            if item is not None:
-                item.setText(f"{updated:.4f}")
+        self._syncing = True
+        try:
+            for row in rows:
+                item = self.steps_table.item(row, 3)
+                if item is not None:
+                    item.setText(f"{updated:.4f}")
+        finally:
+            self._syncing = False
         self.controller.toastRequested.emit(f"Задержка обновлена: {updated:.4f} с", "success")
+
+    def _on_cell_double_clicked(self, row: int, column: int) -> None:
+        if column == 3:
+            return
+        if self.service.is_recording or self.service.is_playing:
+            self.controller.toastRequested.emit("Остановите запись или воспроизведение", "warning")
+            return
+        if self.manual_modal is None or not (0 <= row < len(self.service.steps)):
+            return
+        step = self.service.steps[row]
+        if str(step.get("type")) not in ("wait", "key_down", "key_up", "mouse_down", "mouse_up", "mouse_move", "wait_pixel"):
+            self.controller.toastRequested.emit("Редактирование этого типа шага не поддерживается", "info")
+            return
+
+        def _on_submit(updated_steps: list[dict[str, object]]) -> None:
+            if not updated_steps:
+                return
+            if self.service.update_step(row, dict(updated_steps[0])):
+                self.rebuild_steps_table()
+                self.steps_table.selectRow(row)
+                self.controller.toastRequested.emit("Шаг обновлён", "success")
+
+        self.manual_modal.open_edit_dialog(step, _on_submit)
+
+    def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._syncing or item.column() != 3:
+            return
+        row = item.row()
+        if not (0 <= row < len(self.service.steps)):
+            return
+        raw_text = item.text().replace(",", ".").strip()
+        try:
+            val = float(raw_text)
+            if val < 0:
+                raise ValueError
+        except ValueError:
+            val = float(self.service.steps[row].get("delay", 0.0))
+        updated = self.service.update_step_delay([row], val)
+        self._syncing = True
+        try:
+            item.setText(f"{updated:.4f}")
+        finally:
+            self._syncing = False
+        self.delay_spin.setValue(updated)
 
     def _move_selected_step(self, direction: int) -> None:
         rows = self._selected_indices()
-        if len(rows) != 1:
-            self.controller.toastRequested.emit("Выберите один шаг для перемещения", "warning")
+        if not rows:
+            self.controller.toastRequested.emit("Выберите шаг(и) для перемещения", "warning")
             return
-        new_idx = self.service.move_step(rows[0], direction)
-        if new_idx is not None:
+        moved = self.service.move_steps(rows, direction)
+        if moved:
             self.rebuild_steps_table()
-            self.steps_table.selectRow(new_idx)
+            for r in moved:
+                if 0 <= r < self.steps_table.rowCount():
+                    self.steps_table.selectRow(r)
+
+    def _duplicate_selected_steps(self) -> None:
+        rows = self._selected_indices()
+        if not rows:
+            return
+        created = self.service.duplicate_steps(rows)
+        if created:
+            self.rebuild_steps_table()
+            for r in created:
+                if 0 <= r < self.steps_table.rowCount():
+                    self.steps_table.selectRow(r)
+            self.controller.toastRequested.emit(f"Дублировано шагов: {len(created)}", "success")
 
     def _insert_manual_step(self) -> None:
         if self.manual_modal is None:

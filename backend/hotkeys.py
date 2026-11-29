@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Callable
 
 from pynput import keyboard
+
+logger = logging.getLogger(__name__)
 
 _MODIFIER_ORDER = ("ctrl", "alt", "shift", "cmd")
 _MODIFIER_ALIASES = {
@@ -206,8 +209,17 @@ class GlobalHotkeyService:
         if isinstance(key, keyboard.Key):
             name = str(key.name).lower()
             return _MODIFIER_ALIASES.get(name, _SPECIAL_TOKEN_MAP.get(name, name))
+        vk = getattr(key, "vk", None)
+        if isinstance(vk, int):
+            if 65 <= vk <= 90 or 48 <= vk <= 57:
+                return chr(vk).lower()
+            if 112 <= vk <= 135:
+                return f"f{vk - 111}"
+            vk_map = {32: "space", 13: "enter", 27: "esc", 9: "tab", 8: "backspace"}
+            if vk in vk_map:
+                return vk_map[vk]
         char = getattr(key, "char", None)
-        if isinstance(char, str) and char:
+        if isinstance(char, str) and char and ord(char[0]) >= 32 and char.isascii():
             return char.lower()
         return ""
 
@@ -217,24 +229,28 @@ class GlobalHotkeyService:
         if listener is not None:
             try:
                 listener.stop()
-            except Exception:
-                pass
+                if threading.current_thread() is not listener:
+                    listener.join(timeout=0.3)
+            except Exception as exc:
+                logger.debug("Failed to stop GlobalHotKeys listener: %s", exc)
 
         hold_listener = self._hold_listener
         self._hold_listener = None
         if hold_listener is not None:
             try:
                 hold_listener.stop()
-            except Exception:
-                pass
+                if threading.current_thread() is not hold_listener:
+                    hold_listener.join(timeout=0.3)
+            except Exception as exc:
+                logger.debug("Failed to stop hold listener: %s", exc)
         self._pressed_keys.clear()
         for action in list(self._active_holds):
             pair = self._hold_callbacks.get(action)
             if pair is not None:
                 try:
                     pair[1]()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("Hold release callback failed during stop: %s", exc)
         self._active_holds.clear()
 
     def _restart_locked(self) -> None:
@@ -279,27 +295,35 @@ class GlobalHotkeyService:
                 tok = self._pynput_key_to_token(key)
                 if not tok:
                     return
-                self._pressed_keys.add(tok)
-                for act, (mods, base, press_cb, _rel_cb) in hold_specs.items():
-                    if act not in self._active_holds and tok == base and mods.issubset(self._pressed_keys):
-                        self._active_holds.add(act)
-                        try:
-                            press_cb()
-                        except Exception:
-                            pass
+                to_trigger: list[Callable[[], None]] = []
+                with self._lock:
+                    self._pressed_keys.add(tok)
+                    for act, (mods, base, press_cb, _rel_cb) in hold_specs.items():
+                        if act not in self._active_holds and tok == base and mods.issubset(self._pressed_keys):
+                            self._active_holds.add(act)
+                            to_trigger.append(press_cb)
+                for cb in to_trigger:
+                    try:
+                        cb()
+                    except Exception as exc:
+                        logger.debug("Hold press callback failed: %s", exc)
 
             def _on_release(key: object) -> None:
                 tok = self._pynput_key_to_token(key)
                 if not tok:
                     return
-                self._pressed_keys.discard(tok)
-                for act, (_mods, base, _press_cb, release_cb) in hold_specs.items():
-                    if act in self._active_holds and tok == base:
-                        self._active_holds.discard(act)
-                        try:
-                            release_cb()
-                        except Exception:
-                            pass
+                to_trigger: list[Callable[[], None]] = []
+                with self._lock:
+                    self._pressed_keys.discard(tok)
+                    for act, (_mods, base, _press_cb, release_cb) in hold_specs.items():
+                        if act in self._active_holds and tok == base:
+                            self._active_holds.discard(act)
+                            to_trigger.append(release_cb)
+                for cb in to_trigger:
+                    try:
+                        cb()
+                    except Exception as exc:
+                        logger.debug("Hold release callback failed: %s", exc)
 
             try:
                 hl = keyboard.Listener(on_press=_on_press, on_release=_on_release)

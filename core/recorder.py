@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any, Callable
@@ -9,6 +10,8 @@ from typing import Any, Callable
 from pynput import keyboard, mouse
 
 from core.win_input import resolve_scan_code
+
+logger = logging.getLogger(__name__)
 
 _SPECIAL_KEY_MAP: dict[keyboard.Key, str] = {
     keyboard.Key.space: "space",
@@ -196,13 +199,17 @@ class MacroRecorder:
         if kb is not None:
             try:
                 kb.stop()
-            except Exception:
-                pass
+                if threading.current_thread() is not kb:
+                    kb.join(timeout=0.3)
+            except Exception as exc:
+                logger.debug("Failed to stop keyboard listener: %s", exc)
         if ms is not None:
             try:
                 ms.stop()
-            except Exception:
-                pass
+                if threading.current_thread() is not ms:
+                    ms.join(timeout=0.3)
+            except Exception as exc:
+                logger.debug("Failed to stop mouse listener: %s", exc)
         return steps_copy
 
     def _append_step(self, step: dict[str, Any]) -> None:
@@ -222,10 +229,10 @@ class MacroRecorder:
 
     def _on_key_press(self, key: keyboard.Key | keyboard.KeyCode) -> None:
         name, vk, scan, ext = normalize_pynput_key(key)
-        if name in self.ignored_keys or scan <= 0:
+        if scan <= 0:
             return
         with self._lock:
-            if not self._recording or name in self._pressed_keys:
+            if name in self.ignored_keys or not self._recording or name in self._pressed_keys:
                 return
             self._pressed_keys.add(name)
         self._append_step(
@@ -240,10 +247,10 @@ class MacroRecorder:
 
     def _on_key_release(self, key: keyboard.Key | keyboard.KeyCode) -> None:
         name, vk, scan, ext = normalize_pynput_key(key)
-        if name in self.ignored_keys or scan <= 0:
+        if scan <= 0:
             return
         with self._lock:
-            if not self._recording:
+            if name in self.ignored_keys or not self._recording:
                 return
             self._pressed_keys.discard(name)
         self._append_step(
@@ -257,14 +264,12 @@ class MacroRecorder:
         )
 
     def _on_mouse_move(self, x: int, y: int) -> None:
-        if not self.record_mouse_move:
-            return
         ix, iy = int(x), int(y)
         now = time.perf_counter()
         rel_step: dict[str, Any] | None = None
         abs_step: dict[str, Any] | None = None
         with self._lock:
-            if not self._recording:
+            if not self._recording or not self.record_mouse_move:
                 return
             if (now - self._last_move_time) < self.move_sample_interval:
                 return
@@ -297,22 +302,26 @@ class MacroRecorder:
             btn_name = getattr(button, "name", "left").lower()
             if btn_name not in {"left", "right", "middle", "x1", "x2"}:
                 return
+        with self._lock:
+            rel = self.relative_mouse_mode
         step: dict[str, Any] = {
             "type": "mouse_down" if pressed else "mouse_up",
             "button": btn_name,
         }
-        if not self.relative_mouse_mode:
+        if not rel:
             step["x"] = int(x)
             step["y"] = int(y)
         self._append_step(step)
 
     def _on_mouse_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+        with self._lock:
+            rel = self.relative_mouse_mode
         step: dict[str, Any] = {
             "type": "mouse_scroll",
             "dx": int(dx),
             "dy": int(dy),
         }
-        if not self.relative_mouse_mode:
+        if not rel:
             step["x"] = int(x)
             step["y"] = int(y)
         self._append_step(step)

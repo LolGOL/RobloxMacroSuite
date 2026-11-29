@@ -208,13 +208,13 @@ class SmokeTests(unittest.TestCase):
                 "auto_focus": True,
             }
             cm.save_anti_afk(custom)
-            cm.save_hotkeys({"record": "ctrl+f6", "play": "f9", "stop": "f10", "autoclicker": "f11"})
+            cm.save_hotkeys({"record": "ctrl+f6", "play": "f9", "stop": "f10", "autoclicker": "f11", "anti_afk": "f12"})
             cm.save_app({"always_on_top": True, "close_to_tray": False, "start_minimized": True, "autostart": True})
             self.assertTrue(cfg_path.is_file())
             self.assertEqual(cm.load_anti_afk(), custom)
             self.assertEqual(
                 cm.load_hotkeys(),
-                {"record": "ctrl+f6", "play": "f9", "stop": "f10", "autoclicker": "f11"},
+                {"record": "ctrl+f6", "play": "f9", "stop": "f10", "autoclicker": "f11", "anti_afk": "f12"},
             )
             self.assertTrue(cm.load_app()["always_on_top"])
             self.assertTrue(cm.load_app()["start_minimized"])
@@ -720,6 +720,74 @@ class SmokeTests(unittest.TestCase):
             self.assertFalse(worker.is_running)
             self.assertIn("kd:e", events)
             self.assertIn("ku:e", events)
+
+    def test_v110_log_watcher_x1_x2_and_profile_export_import(self) -> None:
+        from types import SimpleNamespace
+        from backend.hotkeys import GlobalHotkeyService
+        from backend.reconnect_watchdog import RobloxLogWatcher
+        from backend.service import MacroSuiteService
+        from core.autoclicker import AutoClickerWorker
+        from core.config_manager import ConfigManager
+        from core.profile_manager import ProfileManager
+
+        # 1. RobloxLogWatcher incremental disconnect detection
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = Path(tmp) / "logs"
+            logs_dir.mkdir()
+            log_file = logs_dir / "client_01.log"
+            log_file.write_text("2026-11-29 Joining game\n", encoding="utf-8")
+
+            watcher = RobloxLogWatcher(logs_dir=logs_dir)
+            self.assertIsNone(watcher.poll_disconnect_reason())  # initial seek to EOF
+
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write("2026-11-29 Error: Connection lost (Error code: 277)\n")
+            reason = watcher.poll_disconnect_reason()
+            self.assertIsNotNone(reason)
+            self.assertIn("Connection lost", str(reason))
+
+            # Subsequent reconnect resets disconnect state
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write("2026-11-29 Joining game\n")
+            self.assertIsNone(watcher.poll_disconnect_reason())
+
+        # 2. X1/X2 autoclicker target validation
+        self.assertTrue(AutoClickerWorker.is_valid_target("x1"))
+        self.assertTrue(AutoClickerWorker.is_valid_target("x2"))
+
+        # 3. vk-fallback for Cyrillic layout in GlobalHotkeyService
+        fake_cyrillic_q = SimpleNamespace(char="й", vk=81)
+        self.assertEqual(GlobalHotkeyService._pynput_key_to_token(fake_cyrillic_q), "q")
+
+        # 4. Profile export/import, move_steps, duplicate_steps, update_step
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            svc = MacroSuiteService(
+                config_manager=ConfigManager(base / "config.json"),
+                profile_manager=ProfileManager(base / "profiles"),
+            )
+            svc.create_profile("src")
+            svc.steps = [
+                {"type": "wait", "delay": 0.1},
+                {"type": "key_down", "key": "w", "delay": 0.2},
+            ]
+            svc.save_current_profile()
+            export_path = base / "exported" / "shared.json"
+            svc.export_profile(export_path)
+            self.assertTrue(export_path.is_file())
+
+            imported_name = svc.import_profile(export_path)
+            self.assertEqual(imported_name, "src_2")
+            self.assertEqual(len(svc.steps), 2)
+
+            duped = svc.duplicate_steps([0, 1])
+            self.assertEqual(duped, [2, 3])
+            self.assertEqual(len(svc.steps), 4)
+
+            moved = svc.move_steps([2, 3], -1)
+            self.assertEqual(moved, [1, 2])
+            self.assertTrue(svc.update_step(0, {"type": "wait", "delay": 0.75}))
+            self.assertEqual(svc.steps[0]["delay"], 0.75)
 
 
 if __name__ == "__main__":

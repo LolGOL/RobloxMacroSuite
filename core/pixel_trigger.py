@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Sequence
 
 import mss
 
+logger = logging.getLogger(__name__)
 _thread_local = threading.local()
 
 
@@ -16,6 +18,17 @@ def _get_sct() -> mss.base.MSSBase:
         sct = mss.mss()
         _thread_local.sct = sct
     return sct
+
+
+def close_thread_sct() -> None:
+    """Close and clear the thread-local mss instance to prevent GDI handle leaks."""
+    sct = getattr(_thread_local, "sct", None)
+    if sct is not None:
+        _thread_local.sct = None
+        try:
+            sct.close()
+        except Exception as exc:
+            logger.debug("Failed to close thread-local mss instance: %s", exc)
 
 
 def get_pixel_rgb(x: int, y: int) -> tuple[int, int, int]:

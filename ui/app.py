@@ -188,29 +188,26 @@ class RobloxMacroApp(QMainWindow):
         self.carousel.currentChanged.connect(self.nav_bar.set_current_index)
         self.carousel.dragProgressChanged.connect(self.nav_bar.set_drag_progress)
         self.nav_bar.pageSelected.connect(self.carousel.switch_to)
-        self.nav_bar.prevRequested.connect(self.carousel.prev_page)
-        self.nav_bar.nextRequested.connect(self.carousel.next_page)
 
         self.titlebar.pinToggled.connect(self._on_pin_toggled)
         self.titlebar.minimizeRequested.connect(self.hide_to_tray)
         self.titlebar.closeRequested.connect(self.close)
         self.settings_tab.alwaysOnTopChanged.connect(self._apply_always_on_top)
         self.settings_tab.hudOverlayChanged.connect(self._apply_hud_overlay)
+        self.hud_overlay.toggleAfkRequested.connect(self.controller.toggle_anti_afk)
+        self.hud_overlay.stopRequested.connect(self.controller.stop_all)
 
         self.controller.statusChanged.connect(self._set_status_text)
         self.controller.toastRequested.connect(self.toast.show_toast)
         self.controller.stateChanged.connect(self._update_status_indicators)
         self.controller.playbackStep.connect(self._on_hud_playback_step)
         self.controller.inactivityUpdated.connect(self._on_hud_inactivity)
-        self.controller.robloxActiveChanged.connect(self._on_roblox_active_changed)
         self.controller.robloxStateChanged.connect(self._on_roblox_state_changed)
+        self.controller.watchdogStatusChanged.connect(self.utilities_tab.set_watchdog_status)
         self.controller.uipiBlocked.connect(self._on_uipi_blocked)
 
     def _set_status_text(self, message: str) -> None:
         self.nav_bar.setToolTip(message)
-
-    def _on_roblox_active_changed(self, _active: bool) -> None:
-        pass
 
     def _on_roblox_state_changed(self, state: str) -> None:
         self.titlebar.set_roblox_state(state)
@@ -264,6 +261,8 @@ class RobloxMacroApp(QMainWindow):
         elif self.service.is_afk_running:
             mins, secs = divmod(int(self.service.get_inactivity_elapsed()), 60)
             self.hud_overlay.update_hud("afk", f"Anti-AFK • {mins:02d}:{secs:02d}")
+        elif self.service.is_autoclicker_running:
+            self.hud_overlay.update_hud("autoclicker", "Автокликер активен")
         else:
             self.hud_overlay.update_hud("idle", "Roblox Macro • Idle")
 

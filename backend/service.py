@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
+import json
+import logging
+from pathlib import Path
+import threading
 import time
 from typing import Any, Callable
+
+logger = logging.getLogger(__name__)
 
 from core import roblox_detector, win_input
 from core.autoclicker import ACTIVATION_HOLD, AutoClickerWorker
@@ -172,6 +178,7 @@ class MacroSuiteService:
             "record_mouse_move": True,
             "relative_mouse_mode": False,
         }
+        self._state_lock = threading.RLock()
         self._is_dirty: bool = False
         self._state_revision: int = 0
 
@@ -216,6 +223,7 @@ class MacroSuiteService:
                 "play": lambda: self._emit_hotkey("play"),
                 "stop": lambda: self._emit_hotkey("stop"),
                 "autoclicker": lambda: self._emit_hotkey("autoclicker"),
+                "anti_afk": lambda: self._emit_hotkey("anti_afk"),
             },
             on_error=lambda msg: self._emit_toast(msg, "error"),
             hold_callbacks=self._build_hold_callbacks(),
@@ -328,16 +336,20 @@ class MacroSuiteService:
         self._emit_state_changed()
 
     def _handle_roblox_action(self) -> None:
-        self._last_roblox_action_ts = time.monotonic()
+        with self._state_lock:
+            self._last_roblox_action_ts = time.monotonic()
         if self.callbacks.on_roblox_action is not None:
             self.callbacks.on_roblox_action()
 
     def _handle_uipi_blocked(self) -> None:
         now = time.monotonic()
-        if (now - self._last_uipi_emit_ts) >= 5.0:
-            self._last_uipi_emit_ts = now
-            if self.callbacks.on_uipi_blocked is not None:
-                self.callbacks.on_uipi_blocked()
+        should_emit = False
+        with self._state_lock:
+            if (now - self._last_uipi_emit_ts) >= 5.0:
+                self._last_uipi_emit_ts = now
+                should_emit = True
+        if should_emit and self.callbacks.on_uipi_blocked is not None:
+            self.callbacks.on_uipi_blocked()
 
     # ---- Lifecycle & global hotkeys ----
     def start_hotkeys(self) -> None:
@@ -505,6 +517,48 @@ class MacroSuiteService:
         self._emit_state_changed()
         return deleted
 
+    def export_profile(self, target_path: str | Path) -> Path:
+        """Export current steps and settings to a standalone JSON file."""
+        dest = Path(target_path)
+        with self._state_lock:
+            payload = {
+                "name": self.current_profile_name or dest.stem or "macro",
+                "version": 1,
+                "settings": self._export_macro_settings(),
+                "steps": [dict(s) for s in self.steps],
+            }
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        self._emit_status(f"Профиль экспортирован: {dest.name}")
+        return dest
+
+    def import_profile(self, source_path: str | Path, target_name: str | None = None) -> str:
+        """Import a profile from JSON file, resolve name collisions, and activate it."""
+        if self.is_recording or self.is_playing:
+            raise RuntimeError("Остановите запись или воспроизведение перед импортом профиля.")
+        src = Path(source_path)
+        raw = json.loads(src.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("Некорректный формат файла профиля.")
+        steps_raw = raw.get("steps")
+        if not isinstance(steps_raw, list):
+            raise ValueError("В файле отсутствует список шагов (steps).")
+        steps = [dict(s) for s in steps_raw if isinstance(s, dict) and s.get("type")]
+        settings_raw = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
+
+        base_name = target_name or str(raw.get("name") or src.stem or "imported").strip()
+        safe = self.profile_manager.sanitize_name(base_name)
+        candidate = safe
+        suffix = 2
+        while self.profile_manager.profile_exists(candidate):
+            candidate = self.profile_manager.sanitize_name(f"{safe}_{suffix}")
+            suffix += 1
+
+        self.profile_manager.save_profile(candidate, steps, settings_raw)
+        self.load_profile(candidate)
+        self._emit_status(f"Импортирован профиль «{candidate}» ({len(steps)} шагов).")
+        return candidate
+
     def _export_macro_settings(self) -> dict[str, Any]:
         return {
             "loops": max(1, int(self.macro_settings.get("loops", 1))),
@@ -590,16 +644,60 @@ class MacroSuiteService:
 
     def move_step(self, index: int, direction: int) -> int | None:
         """Move a step up (direction=-1) or down (direction=+1). Returns new index or None."""
-        if self.is_recording or self.is_playing:
-            return None
-        target = index + direction
-        if not (0 <= index < len(self.steps) and 0 <= target < len(self.steps)):
-            return None
-        self.steps[index], self.steps[target] = self.steps[target], self.steps[index]
+        moved = self.move_steps([index], direction)
+        return moved[0] if moved else None
+
+    def move_steps(self, indices: list[int], direction: int) -> list[int]:
+        """Move one or more selected steps up (direction=-1) or down (direction=+1)."""
+        if self.is_recording or self.is_playing or direction not in (-1, 1):
+            return []
+        unique = sorted(set(i for i in indices if 0 <= i < len(self.steps)))
+        if not unique:
+            return []
+        if direction == -1:
+            if unique[0] == 0:
+                return []
+            for idx in unique:
+                self.steps[idx - 1], self.steps[idx] = self.steps[idx], self.steps[idx - 1]
+            new_indices = [i - 1 for i in unique]
+        else:
+            if unique[-1] >= len(self.steps) - 1:
+                return []
+            for idx in reversed(unique):
+                self.steps[idx + 1], self.steps[idx] = self.steps[idx], self.steps[idx + 1]
+            new_indices = [i + 1 for i in unique]
         self._is_dirty = True
         self._state_revision += 1
         self._emit_state_changed()
-        return target
+        return new_indices
+
+    def update_step(self, index: int, step: dict[str, Any]) -> bool:
+        """Replace an existing step at index with updated fields."""
+        if self.is_recording or self.is_playing:
+            return False
+        if not (0 <= index < len(self.steps)):
+            return False
+        self.steps[index] = dict(step)
+        self._is_dirty = True
+        self._state_revision += 1
+        self._emit_state_changed()
+        return True
+
+    def duplicate_steps(self, indices: list[int]) -> list[int]:
+        """Duplicate selected steps immediately after each selected row (or block)."""
+        if self.is_recording or self.is_playing:
+            return []
+        unique = sorted(set(i for i in indices if 0 <= i < len(self.steps)))
+        if not unique:
+            return []
+        insert_pos = unique[-1] + 1
+        clones = [dict(self.steps[i]) for i in unique]
+        for offset, clone in enumerate(clones):
+            self.steps.insert(insert_pos + offset, clone)
+        self._is_dirty = True
+        self._state_revision += 1
+        self._emit_state_changed()
+        return list(range(insert_pos, insert_pos + len(clones)))
 
     def insert_step(self, index: int | None, step: dict[str, Any]) -> int | None:
         """Insert a manual step at index (or append if None)."""
@@ -867,15 +965,19 @@ class MacroSuiteService:
             self.autoclicker.stop(wait=True, timeout=1.0)
 
     def _handle_watchdog_reconnected(self) -> None:
-        self._last_roblox_action_ts = time.monotonic()
-        if self.reconnect_config.get("auto_start_afk") and not self.anti_afk.is_running:
+        with self._state_lock:
+            self._last_roblox_action_ts = time.monotonic()
+            cfg = dict(self.reconnect_config)
+            cur_profile = self.current_profile_name
+
+        if cfg.get("auto_start_afk") and not self.anti_afk.is_running:
             self.toggle_anti_afk()
-        if self.reconnect_config.get("auto_start_macro"):
-            prof = self.reconnect_config.get("macro_profile")
-            if prof and prof != self.current_profile_name and self.profile_manager.profile_exists(str(prof)):
+        if cfg.get("auto_start_macro"):
+            prof = cfg.get("macro_profile")
+            if prof and prof != cur_profile and self.profile_manager.profile_exists(str(prof)):
                 try:
                     self.load_profile(str(prof))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Watchdog failed to load profile %s: %s", prof, exc)
             if self.steps and not self.player.is_playing:
                 self.start_playback()

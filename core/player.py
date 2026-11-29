@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import threading
 import time
 from typing import Any, Callable
 
 from core import pixel_trigger, win_input
+
+logger = logging.getLogger(__name__)
 
 AFK_MODE_RANDOM = "random"
 AFK_MODE_PING_PONG = "ping_pong"
@@ -34,6 +37,7 @@ class MacroPlayer:
         self.on_uipi_blocked = on_uipi_blocked
 
         self._lock = threading.Lock()
+        self._input_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._held_keys: dict[str, tuple[int | None, bool | None, int | None]] = {}
@@ -96,19 +100,23 @@ class MacroPlayer:
         return bool(require_roblox()) if callable(require_roblox) else bool(require_roblox)
 
     def _release_all_inputs(self) -> None:
-        for key_name, (scan_code, extended, vk) in list(self._held_keys.items()):
+        with self._input_lock:
+            keys_snapshot = list(self._held_keys.items())
+            self._held_keys.clear()
+            buttons_snapshot = list(self._held_buttons)
+            self._held_buttons.clear()
+
+        for key_name, (scan_code, extended, vk) in keys_snapshot:
             try:
                 win_input.key_up(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
-            except Exception:
-                pass
-        self._held_keys.clear()
+            except Exception as exc:
+                logger.warning("Failed to release key %s: %s", key_name, exc)
 
-        for btn in list(self._held_buttons):
+        for btn in buttons_snapshot:
             try:
                 win_input.mouse_up(button=btn)
-            except Exception:
-                pass
-        self._held_buttons.clear()
+            except Exception as exc:
+                logger.warning("Failed to release button %s: %s", btn, exc)
 
     def _wait_if_roblox_inactive(self, require_roblox: bool | Callable[[], bool]) -> bool:
         """Block until Roblox is active or stopped. Returns False if stopped."""
@@ -151,7 +159,8 @@ class MacroPlayer:
             vk = step.get("vk")
             ok = win_input.key_down(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
             if ok and key_name:
-                self._held_keys[str(key_name)] = (scan_code, extended, vk)
+                with self._input_lock:
+                    self._held_keys[str(key_name)] = (scan_code, extended, vk)
         elif stype == "key_up":
             key_name = step.get("key")
             scan_code = step.get("scan_code")
@@ -159,7 +168,8 @@ class MacroPlayer:
             vk = step.get("vk")
             ok = win_input.key_up(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
             if key_name:
-                self._held_keys.pop(str(key_name), None)
+                with self._input_lock:
+                    self._held_keys.pop(str(key_name), None)
         elif stype == "mouse_move":
             ok = win_input.move_mouse(int(step.get("x", 0)), int(step.get("y", 0)))
         elif stype == "mouse_move_rel":
@@ -170,11 +180,13 @@ class MacroPlayer:
             btn = str(step.get("button", "left"))
             ok = win_input.mouse_down(btn, step.get("x"), step.get("y"))
             if ok:
-                self._held_buttons.add(btn)
+                with self._input_lock:
+                    self._held_buttons.add(btn)
         elif stype == "mouse_up":
             btn = str(step.get("button", "left"))
             ok = win_input.mouse_up(btn, step.get("x"), step.get("y"))
-            self._held_buttons.discard(btn)
+            with self._input_lock:
+                self._held_buttons.discard(btn)
         elif stype == "mouse_scroll":
             ok = win_input.mouse_scroll(
                 int(step.get("dx", 0)),
@@ -210,8 +222,8 @@ class MacroPlayer:
                 actual_rgb = pixel_trigger.get_pixel_rgb(x, y)
                 if pixel_trigger.evaluate_pixel_condition(actual_rgb, target_rgb, tolerance, condition):
                     return True, False
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("wait_pixel capture error at (%s, %s): %s", x, y, exc)
 
             if timeout_sec > 0 and (time.perf_counter() - start_ts) >= timeout_sec:
                 if on_timeout == "stop":
@@ -275,6 +287,10 @@ class MacroPlayer:
                         self.on_step(idx, cycle)
         finally:
             self._release_all_inputs()
+            pixel_trigger.close_thread_sct()
+            with self._lock:
+                if self._thread is threading.current_thread():
+                    self._thread = None
             if self._stop_event.is_set() or stopped_by_trigger:
                 self._emit_status("Воспроизведение остановлено.")
             else:
@@ -464,6 +480,9 @@ class AntiAFKWorker:
                         self.on_action(label, duration_sec, wait_sec)
                     self._emit_status(f"Анти-АФК: выполнено {label} ({duration_sec:.2f} с)")
         finally:
+            with self._lock:
+                if self._thread is threading.current_thread():
+                    self._thread = None
             if self._stop_event.is_set():
                 self._emit_status("Анти-АФК остановлен.")
             if self.on_finished is not None:

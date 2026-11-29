@@ -155,6 +155,9 @@ class AntiAfkTab(QWidget):
             pbtn = QPushButton(title, dock)
             pbtn.setObjectName("presetBtn")
             pbtn.setFixedHeight(25)
+            pbtn.setToolTip(
+                f"Режим: {preset.get('mode')} · интервал {int(preset.get('min_interval', 0))}–{int(preset.get('max_interval', 0))} с"
+            )
             pbtn.setCursor(Qt.CursorShape.PointingHandCursor)
             pbtn.clicked.connect(lambda _c=False, t=title, p=preset: self._apply_preset(t, p))
             presets_row.addWidget(pbtn, 1)
@@ -191,6 +194,7 @@ class AntiAfkTab(QWidget):
         self.min_spin.setDecimals(0)
         self.min_spin.setSingleStep(5.0)
         self.min_spin.setFixedWidth(54)
+        self.min_spin.setToolTip("Минимальная задержка между Anti-AFK действиями (с)")
         self.min_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.min_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.min_spin.setValue(45.0)
@@ -207,6 +211,7 @@ class AntiAfkTab(QWidget):
         self.max_spin.setSingleStep(5.0)
         self.max_spin.setSuffix(" с")
         self.max_spin.setFixedWidth(62)
+        self.max_spin.setToolTip("Максимальная задержка между Anti-AFK действиями (с)")
         self.max_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.max_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.max_spin.setValue(150.0)
@@ -238,6 +243,7 @@ class AntiAfkTab(QWidget):
             kbtn.setObjectName("keycapBtn")
             kbtn.setCheckable(True)
             kbtn.setFixedHeight(26)
+            kbtn.setToolTip(f"Использовать клавишу {key_title} в режиме Anti-AFK")
             kbtn.setCursor(Qt.CursorShape.PointingHandCursor)
             kbtn.toggled.connect(self._save_interval_and_keys)
             keys_row.addWidget(kbtn, 1 if key_id == "space" else 0)

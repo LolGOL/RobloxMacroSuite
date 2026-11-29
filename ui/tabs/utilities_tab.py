@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRegularExpression, Qt
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QComboBox,
@@ -80,9 +81,12 @@ class UtilitiesTab(QWidget):
         target_row.addWidget(target_lbl)
 
         self.target_combo = QComboBox(ac_sec)
+        self.target_combo.setToolTip("Выберите кнопку мыши или клавиатурную клавишу для автокликера")
         self.target_combo.addItem("ЛКМ (Left)", "left")
         self.target_combo.addItem("ПКМ (Right)", "right")
         self.target_combo.addItem("СКМ (Middle)", "middle")
+        self.target_combo.addItem("Боковая X1", "x1")
+        self.target_combo.addItem("Боковая X2", "x2")
         self.target_combo.addItem("Клавиша...", "key")
         self.target_combo.currentIndexChanged.connect(self._on_ac_settings_changed)
         target_row.addWidget(self.target_combo, 1)
@@ -91,6 +95,7 @@ class UtilitiesTab(QWidget):
         self.key_edit.setFont(make_mono_font(9, bold=True))
         self.key_edit.setFixedWidth(78)
         self.key_edit.setPlaceholderText("e, f, space")
+        self.key_edit.setToolTip("Название клавиши (например: e, f, space, shift)")
         self.key_edit.editingFinished.connect(self._on_ac_settings_changed)
         target_row.addWidget(self.key_edit)
         ac_lay.addLayout(target_row)
@@ -107,6 +112,7 @@ class UtilitiesTab(QWidget):
 
         self.btn_spam = QPushButton("Spam", mode_rail)
         self.btn_spam.setObjectName("segmentChip")
+        self.btn_spam.setToolTip("Серия быстрых нажатий со случайным интервалом")
         self.btn_spam.setCheckable(True)
         self.btn_spam.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_spam.clicked.connect(lambda: self._set_action_mode(ACTION_SPAM))
@@ -114,6 +120,7 @@ class UtilitiesTab(QWidget):
 
         self.btn_hold = QPushButton("Hold", mode_rail)
         self.btn_hold.setObjectName("segmentChip")
+        self.btn_hold.setToolTip("Постоянное удержание кнопки/клавиши")
         self.btn_hold.setProperty("last", True)
         self.btn_hold.setCheckable(True)
         self.btn_hold.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -127,6 +134,7 @@ class UtilitiesTab(QWidget):
         self.min_ms_spin.setRange(10, 5000)
         self.min_ms_spin.setValue(45)
         self.min_ms_spin.setFixedWidth(52)
+        self.min_ms_spin.setToolTip("Минимальная пауза между кликами (мс)")
         self.min_ms_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.min_ms_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.min_ms_spin.editingFinished.connect(self._on_ac_settings_changed)
@@ -141,6 +149,7 @@ class UtilitiesTab(QWidget):
         self.max_ms_spin.setValue(85)
         self.max_ms_spin.setSuffix(" мс")
         self.max_ms_spin.setFixedWidth(66)
+        self.max_ms_spin.setToolTip("Максимальная пауза между кликами (мс)")
         self.max_ms_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.max_ms_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.max_ms_spin.editingFinished.connect(self._on_ac_settings_changed)
@@ -159,6 +168,7 @@ class UtilitiesTab(QWidget):
 
         self.btn_toggle_act = QPushButton("Toggle", act_rail)
         self.btn_toggle_act.setObjectName("segmentChip")
+        self.btn_toggle_act.setToolTip("Включение и выключение по нажатию хоткея")
         self.btn_toggle_act.setCheckable(True)
         self.btn_toggle_act.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_toggle_act.clicked.connect(lambda: self._set_activation_mode(ACTIVATION_TOGGLE))
@@ -166,6 +176,7 @@ class UtilitiesTab(QWidget):
 
         self.btn_hold_act = QPushButton("Hold-to-run", act_rail)
         self.btn_hold_act.setObjectName("segmentChip")
+        self.btn_hold_act.setToolTip("Работает только пока зажат хоткей")
         self.btn_hold_act.setProperty("last", True)
         self.btn_hold_act.setCheckable(True)
         self.btn_hold_act.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -177,11 +188,13 @@ class UtilitiesTab(QWidget):
 
         only_lbl = QLabel("Только Roblox", ac_sec)
         only_lbl.setObjectName("mutedLabel")
+        only_lbl.setToolTip("Приостанавливать кликер, если окно Roblox не в фокусе")
         act_row.addWidget(only_lbl)
 
         self.ac_only_roblox_switch = AnimatedToggleSwitch(
             ac_sec, checked=True, track_on=TOKENS.accent_primary, width=34, height=18
         )
+        self.ac_only_roblox_switch.setToolTip("Приостанавливать кликер, если окно Roblox не в фокусе")
         self.ac_only_roblox_switch.toggled.connect(self._on_ac_settings_changed)
         act_row.addWidget(self.ac_only_roblox_switch)
         ac_lay.addLayout(act_row)
@@ -222,6 +235,8 @@ class UtilitiesTab(QWidget):
         self.place_id_edit = QLineEdit(wd_sec)
         self.place_id_edit.setFont(make_mono_font(9))
         self.place_id_edit.setPlaceholderText("Например 2753915549")
+        self.place_id_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d*$"), self.place_id_edit))
+        self.place_id_edit.setToolTip("Числовой ID игры (Place ID) для перезапуска при вылете")
         self.place_id_edit.editingFinished.connect(self._on_wd_settings_changed)
         place_row.addWidget(self.place_id_edit, 1)
 
@@ -235,6 +250,7 @@ class UtilitiesTab(QWidget):
         self.load_delay_spin.setValue(15.0)
         self.load_delay_spin.setSuffix(" с")
         self.load_delay_spin.setFixedWidth(56)
+        self.load_delay_spin.setToolTip("Пауза ожидания загрузки мира после реконнекта (секунды)")
         self.load_delay_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.load_delay_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.load_delay_spin.editingFinished.connect(self._on_wd_settings_changed)
@@ -250,11 +266,26 @@ class UtilitiesTab(QWidget):
         self.link_code_edit = QLineEdit(wd_sec)
         self.link_code_edit.setFont(make_mono_font(9))
         self.link_code_edit.setPlaceholderText("Опционально: код или ссылка VIP-сервера")
+        self.link_code_edit.setToolTip("Код или URL приватного сервера для входа после перезапуска")
         self.link_code_edit.editingFinished.connect(self._on_wd_settings_changed)
         link_row.addWidget(self.link_code_edit, 1)
         wd_lay.addLayout(link_row)
 
-        # Post-reconnect actions
+        # Post-reconnect & soft click actions
+        soft_row = QHBoxLayout()
+        soft_row.setSpacing(6)
+        soft_lbl = QLabel("Мягкий клик «Reconnect»", wd_sec)
+        soft_lbl.setObjectName("mutedLabel")
+        soft_lbl.setToolTip("Сначала нажать кнопку Reconnect в окне Roblox, не убивая процесс")
+        soft_row.addWidget(soft_lbl, 1)
+        self.wd_soft_switch = AnimatedToggleSwitch(
+            wd_sec, checked=True, track_on=TOKENS.accent_primary, width=34, height=18
+        )
+        self.wd_soft_switch.setToolTip("Сначала нажать кнопку Reconnect в окне Roblox, не убивая процесс")
+        self.wd_soft_switch.toggled.connect(self._on_wd_settings_changed)
+        soft_row.addWidget(self.wd_soft_switch)
+        wd_lay.addLayout(soft_row)
+
         auto_row1 = QHBoxLayout()
         auto_row1.setSpacing(6)
         afk_lbl = QLabel("Автозапуск Anti-AFK", wd_sec)
@@ -263,6 +294,7 @@ class UtilitiesTab(QWidget):
         self.wd_afk_switch = AnimatedToggleSwitch(
             wd_sec, checked=True, track_on=TOKENS.accent_primary, width=34, height=18
         )
+        self.wd_afk_switch.setToolTip("Автоматически включать Anti-AFK после переподключения")
         self.wd_afk_switch.toggled.connect(self._on_wd_settings_changed)
         auto_row1.addWidget(self.wd_afk_switch)
         wd_lay.addLayout(auto_row1)
@@ -274,22 +306,28 @@ class UtilitiesTab(QWidget):
         auto_row2.addWidget(macro_lbl)
 
         self.wd_macro_combo = QComboBox(wd_sec)
+        self.wd_macro_combo.setToolTip("Профиль макроса для запуска после реконнекта")
         self.wd_macro_combo.currentIndexChanged.connect(self._on_wd_settings_changed)
         auto_row2.addWidget(self.wd_macro_combo, 1)
 
         self.wd_macro_switch = AnimatedToggleSwitch(
             wd_sec, checked=False, track_on=TOKENS.accent_primary, width=34, height=18
         )
+        self.wd_macro_switch.setToolTip("Автоматически запускать выбранный макрос после реконнекта")
         self.wd_macro_switch.toggled.connect(self._on_wd_settings_changed)
         auto_row2.addWidget(self.wd_macro_switch)
         wd_lay.addLayout(auto_row2)
 
-        hint = QLabel("Следит за вылетом процесса и плашкой ошибки (RGB 57,59,61)", wd_sec)
-        hint.setObjectName("dimLabel")
-        wd_lay.addWidget(hint)
+        self.wd_status_lbl = QLabel("Статус: Выключен", wd_sec)
+        self.wd_status_lbl.setObjectName("dimLabel")
+        self.wd_status_lbl.setToolTip("Состояние мониторинга логов Roblox и плашки дисконнекта")
+        wd_lay.addWidget(self.wd_status_lbl)
 
         root.addWidget(wd_sec)
         root.addStretch(1)
+
+    def set_watchdog_status(self, status_text: str) -> None:
+        self.wd_status_lbl.setText(f"Статус: {status_text}")
 
     def sync_from_service(self) -> None:
         self._syncing = True
@@ -330,6 +368,8 @@ class UtilitiesTab(QWidget):
             self.load_delay_spin.setValue(float(wd.get("load_delay_sec", 15.0)))
             self.wd_afk_switch.setChecked(bool(wd.get("auto_start_afk", True)))
             self.wd_macro_switch.setChecked(bool(wd.get("auto_start_macro", False)))
+            self.wd_soft_switch.setChecked(bool(wd.get("soft_reconnect", True)))
+            self.set_watchdog_status(self.service.watchdog.status_summary)
 
             profiles = self.service.list_profiles()
             self.wd_macro_combo.blockSignals(True)
@@ -381,6 +421,10 @@ class UtilitiesTab(QWidget):
 
         min_ms = int(self.min_ms_spin.value())
         max_ms = max(min_ms, int(self.max_ms_spin.value()))
+        if max_ms != int(self.max_ms_spin.value()):
+            self.max_ms_spin.blockSignals(True)
+            self.max_ms_spin.setValue(max_ms)
+            self.max_ms_spin.blockSignals(False)
         self.service.update_autoclicker_config(
             {
                 "target": target,
@@ -395,8 +439,9 @@ class UtilitiesTab(QWidget):
             return
         place_id = "".join(ch for ch in self.place_id_edit.text() if ch.isdigit())
         enabled = self.wd_switch.isChecked()
-        if enabled and not place_id:
-            self.controller.toastRequested.emit("Укажите числовой Place ID для Watchdog", "warning")
+        soft_reconnect = self.wd_soft_switch.isChecked()
+        if enabled and not place_id and not soft_reconnect:
+            self.controller.toastRequested.emit("Укажите числовой Place ID или включите мягкий клик", "warning")
             enabled = False
         self.service.update_reconnect_config(
             {
@@ -407,5 +452,6 @@ class UtilitiesTab(QWidget):
                 "auto_start_afk": self.wd_afk_switch.isChecked(),
                 "auto_start_macro": self.wd_macro_switch.isChecked(),
                 "macro_profile": self.wd_macro_combo.currentData(),
+                "soft_reconnect": soft_reconnect,
             }
         )

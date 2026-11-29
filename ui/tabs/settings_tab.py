@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -63,6 +64,7 @@ class SettingsTab(QWidget):
             ("record", "Запись / Стоп записи"),
             ("play", "Запуск макроса"),
             ("stop", "Остановить всё"),
+            ("anti_afk", "Anti-AFK (Старт / Стоп)"),
         ):
             row = QHBoxLayout()
             row.setSpacing(8)
@@ -95,16 +97,20 @@ class SettingsTab(QWidget):
         win_lay.addWidget(win_title)
 
         self.topmost_switch = self._add_toggle_row(
-            win_lay, win_sec, "Поверх всех окон (Always on Top)", self._on_topmost_toggled
+            win_lay, win_sec, "Поверх всех окон (Always on Top)", self._on_topmost_toggled,
+            tooltip="Закрепить окно приложения поверх всех остальных окон",
         )
         self.close_tray_switch = self._add_toggle_row(
-            win_lay, win_sec, "Сворачивать в трей при закрытии", self._on_close_tray_toggled
+            win_lay, win_sec, "Сворачивать в трей при закрытии", self._on_close_tray_toggled,
+            tooltip="При нажатии крестика скрывать окно в системный трей",
         )
         self.start_min_switch = self._add_toggle_row(
-            win_lay, win_sec, "Запускать свёрнутым в трей", self._on_start_min_toggled
+            win_lay, win_sec, "Запускать свёрнутым в трей", self._on_start_min_toggled,
+            tooltip="Запускать приложение без показа главного окна",
         )
         self.hud_overlay_switch = self._add_toggle_row(
-            win_lay, win_sec, "Мини-виджет поверх игры (HUD)", self._on_hud_overlay_toggled
+            win_lay, win_sec, "Мини-виджет поверх игры (HUD)", self._on_hud_overlay_toggled,
+            tooltip="Компактный интерактивный мини-HUD поверх Roblox",
         )
         root.addWidget(win_sec)
 
@@ -119,19 +125,27 @@ class SettingsTab(QWidget):
         sys_lay.addWidget(sys_title)
 
         self.only_roblox_switch = self._add_toggle_row(
-            sys_lay, sys_sec, "Только при активном RobloxPlayerBeta.exe", self._on_only_roblox_toggled
+            sys_lay, sys_sec, "Только при активном RobloxPlayerBeta.exe", self._on_only_roblox_toggled,
+            tooltip="Приостанавливать Anti-AFK и макросы, если окно Roblox не в фокусе",
         )
         self.autostart_switch = self._add_toggle_row(
-            sys_lay, sys_sec, "Автозапуск с Windows (HKCU)", self._on_autostart_toggled
+            sys_lay, sys_sec, "Автозапуск с Windows (HKCU)", self._on_autostart_toggled,
+            tooltip="Добавить приложение в автозагрузку текущего пользователя Windows",
         )
 
         app_dir_str = str(get_app_dir())
-        path_lbl = QLabel(f"ДАННЫЕ: {app_dir_str}", sys_sec)
-        path_lbl.setFont(make_mono_font(8))
-        path_lbl.setStyleSheet(f"color: {TOKENS.ink_muted};")
-        path_lbl.setToolTip(f"Каталог для config.json и profiles:\n{app_dir_str}")
-        path_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        sys_lay.addWidget(path_lbl)
+        self.path_btn = QPushButton(f"ДАННЫЕ: {app_dir_str}", sys_sec)
+        self.path_btn.setFlat(True)
+        self.path_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.path_btn.setFont(make_mono_font(8))
+        self.path_btn.setStyleSheet(
+            f"QPushButton {{ color: {TOKENS.ink_muted}; text-align: left; border: none; padding: 1px 0; background: transparent; }}"
+            f"QPushButton:hover {{ color: {TOKENS.ink_primary}; text-decoration: underline; }}"
+        )
+        self.path_btn.setToolTip(f"Открыть папку данных в Проводнике:\n{app_dir_str}")
+        self.path_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.path_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(app_dir_str)))
+        sys_lay.addWidget(self.path_btn)
 
         root.addWidget(sys_sec)
         root.addStretch(1)
@@ -142,10 +156,13 @@ class SettingsTab(QWidget):
         parent: QWidget,
         label_text: str,
         slot: object,
+        tooltip: str = "",
     ) -> AnimatedToggleSwitch:
         row = QHBoxLayout()
         row.setSpacing(8)
         lbl = QLabel(label_text, parent)
+        if tooltip:
+            lbl.setToolTip(tooltip)
         row.addWidget(lbl, 1)
         sw = AnimatedToggleSwitch(
             parent,
@@ -155,6 +172,8 @@ class SettingsTab(QWidget):
             width=34,
             height=18,
         )
+        if tooltip:
+            sw.setToolTip(tooltip)
         sw.toggled.connect(slot)  # type: ignore[arg-type]
         row.addWidget(sw)
         parent_layout.addLayout(row)
@@ -189,7 +208,7 @@ class SettingsTab(QWidget):
 
     def _reset_hotkeys(self) -> None:
         self.service.reset_hotkeys()
-        self.controller.toastRequested.emit("Хоткеи сброшены: F6 / F7 / F8", "info")
+        self.controller.toastRequested.emit("Хоткеи сброшены: F6 / F7 / F8 / F9 / F10", "info")
 
     def _on_topmost_toggled(self, checked: bool) -> None:
         if self._syncing:

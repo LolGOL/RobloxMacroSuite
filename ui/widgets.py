@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import math
+import sys
 import time
 from typing import Callable
 
@@ -95,6 +97,16 @@ def create_vector_icon(kind: str, color: str = TOKENS.ink_secondary, size: int =
     elif kind == "chev_right":
         painter.drawLine(QPointF(size * 0.38, size * 0.24), QPointF(size * 0.64, size * 0.50))
         painter.drawLine(QPointF(size * 0.64, size * 0.50), QPointF(size * 0.38, size * 0.76))
+    elif kind == "import":
+        painter.drawLine(QPointF(size * 0.5, size * 0.18), QPointF(size * 0.5, size * 0.64))
+        painter.drawLine(QPointF(size * 0.32, size * 0.46), QPointF(size * 0.5, size * 0.64))
+        painter.drawLine(QPointF(size * 0.68, size * 0.46), QPointF(size * 0.5, size * 0.64))
+        painter.drawLine(QPointF(m, size * 0.78), QPointF(size - m, size * 0.78))
+    elif kind == "export":
+        painter.drawLine(QPointF(size * 0.5, size * 0.64), QPointF(size * 0.5, size * 0.18))
+        painter.drawLine(QPointF(size * 0.32, size * 0.36), QPointF(size * 0.5, size * 0.18))
+        painter.drawLine(QPointF(size * 0.68, size * 0.36), QPointF(size * 0.5, size * 0.18))
+        painter.drawLine(QPointF(m, size * 0.78), QPointF(size - m, size * 0.78))
     painter.end()
     return QIcon(pix)
 
@@ -362,173 +374,6 @@ class PulseStatusIndicator(QWidget):
             Qt.AlignmentFlag.AlignCenter,
             self._text,
         )
-
-
-class SegmentedTabBar(QFrame):
-    """Architectural tab rail with sliding 2px Signal Vermilion bottom indicator."""
-
-    tabSelected = Signal(int)
-
-    def __init__(self, labels: list[str], parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("tabRail")
-        self.setFixedHeight(33)
-
-        self._current_index = 0
-        self._pill_x = 0.0
-        self._pill_w = 100.0
-        self._buttons: list[QPushButton] = []
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-
-        for idx, label in enumerate(labels):
-            btn = QPushButton(label, self)
-            btn.setObjectName("tabButton")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setProperty("active", idx == 0)
-            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            btn.clicked.connect(lambda _checked=False, i=idx: self.set_current_index(i))
-            layout.addWidget(btn)
-            self._buttons.append(btn)
-
-        self._x_anim = QPropertyAnimation(self, b"pillX", self)
-        self._x_anim.setDuration(TOKENS.dur_tab)
-        self._x_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        self._w_anim = QPropertyAnimation(self, b"pillW", self)
-        self._w_anim.setDuration(TOKENS.dur_tab)
-        self._w_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        self._group = QParallelAnimationGroup(self)
-        self._group.addAnimation(self._x_anim)
-        self._group.addAnimation(self._w_anim)
-
-    def get_pill_x(self) -> float:
-        return self._pill_x
-
-    def set_pill_x(self, val: float) -> None:
-        self._pill_x = float(val)
-        self.update()
-
-    pillX = Property(float, get_pill_x, set_pill_x)
-
-    def get_pill_w(self) -> float:
-        return self._pill_w
-
-    def set_pill_w(self, val: float) -> None:
-        self._pill_w = float(val)
-        self.update()
-
-    pillW = Property(float, get_pill_w, set_pill_w)
-
-    def current_index(self) -> int:
-        return self._current_index
-
-    def set_current_index(self, index: int, emit: bool = True) -> None:
-        if index < 0 or index >= len(self._buttons):
-            return
-        changed = index != self._current_index
-        self._current_index = index
-        for idx, btn in enumerate(self._buttons):
-            btn.setProperty("active", idx == index)
-            refresh_style(btn)
-
-        target_btn = self._buttons[index]
-        if target_btn.width() > 0:
-            self._group.stop()
-            self._x_anim.setStartValue(self._pill_x)
-            self._x_anim.setEndValue(float(target_btn.x()))
-            self._w_anim.setStartValue(self._pill_w)
-            self._w_anim.setEndValue(float(target_btn.width()))
-            self._group.start()
-
-        if changed and emit:
-            self.tabSelected.emit(index)
-
-    def resizeEvent(self, event: object) -> None:
-        super().resizeEvent(event)  # type: ignore[arg-type]
-        if self._buttons:
-            btn = self._buttons[self._current_index]
-            self._pill_x = float(btn.x())
-            self._pill_w = float(btn.width())
-            self.update()
-
-    def paintEvent(self, event: object) -> None:
-        super().paintEvent(event)  # type: ignore[arg-type]
-        if not self._buttons or self._pill_w <= 0:
-            return
-        painter = QPainter(self)
-        painter.setPen(Qt.PenStyle.NoPen)
-
-        # Subtle vertical slot dividers between tabs
-        painter.setBrush(QColor(255, 255, 255, 15))
-        for btn in self._buttons[:-1]:
-            painter.drawRect(QRectF(btn.x() + btn.width() - 1.0, 7.0, 1.0, self.height() - 14.0))
-
-        # Active bottom 2px bar
-        painter.setBrush(QColor(TOKENS.ink_primary))
-        painter.drawRect(QRectF(self._pill_x + 6.0, self.height() - 2.0, max(12.0, self._pill_w - 12.0), 2.0))
-
-
-class AnimatedStackedWidget(QStackedWidget):
-    """QStackedWidget with snappy 130ms mechanical horizontal transition."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._anim_group: QParallelAnimationGroup | None = None
-        self._incoming_widget: QWidget | None = None
-
-    def switch_to(self, next_index: int) -> None:
-        if next_index == self.currentIndex() or next_index < 0 or next_index >= self.count():
-            return
-
-        if self._anim_group is not None and self._anim_group.state() == QParallelAnimationGroup.State.Running:
-            self._anim_group.stop()
-            self._cleanup_effects()
-
-        curr_idx = self.currentIndex()
-        incoming = self.widget(next_index)
-        if incoming is None:
-            return
-
-        direction = 1 if next_index > curr_idx else -1
-        offset = 12 * direction
-
-        self.setCurrentIndex(next_index)
-        incoming.setGeometry(0, 0, self.width(), self.height())
-
-        effect = QGraphicsOpacityEffect(incoming)
-        effect.setOpacity(0.0)
-        incoming.setGraphicsEffect(effect)
-        self._incoming_widget = incoming
-
-        fade_in = QPropertyAnimation(effect, b"opacity", self)
-        fade_in.setDuration(130)
-        fade_in.setStartValue(0.0)
-        fade_in.setEndValue(1.0)
-        fade_in.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        slide_in = QPropertyAnimation(incoming, b"pos", self)
-        slide_in.setDuration(130)
-        slide_in.setStartValue(QPoint(offset, 0))
-        slide_in.setEndValue(QPoint(0, 0))
-        slide_in.setEasingCurve(QEasingCurve.Type.OutCubic)
-
-        group = QParallelAnimationGroup(self)
-        group.addAnimation(fade_in)
-        group.addAnimation(slide_in)
-        group.finished.connect(self._cleanup_effects)
-        self._anim_group = group
-        group.start()
-
-    def _cleanup_effects(self) -> None:
-        if self._incoming_widget is not None:
-            self._incoming_widget.setGraphicsEffect(None)
-            self._incoming_widget.move(0, 0)
-            self._incoming_widget = None
-        self._anim_group = None
 
 
 class SwipeCarouselWidget(QWidget):
@@ -874,8 +719,6 @@ class PageIndicatorBar(QFrame):
     """Minimal bottom navigation bar with centered clickable page indicator dots."""
 
     pageSelected = Signal(int)
-    prevRequested = Signal()
-    nextRequested = Signal()
 
     def __init__(self, labels: list[str], parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1137,7 +980,7 @@ _MODIFIER_ONLY_KEYS = {
 }
 
 
-def qt_event_to_hotkey(event: QKeyEvent) -> str | None:
+def qt_event_to_hotkey(event: QKeyEvent, include_modifiers: bool = True) -> str | None:
     """Convert a QKeyEvent into a normalized hotkey string, or None for modifier-only presses."""
     key = Qt.Key(event.key())
     if key in _MODIFIER_ONLY_KEYS:
@@ -1155,6 +998,9 @@ def qt_event_to_hotkey(event: QKeyEvent) -> str | None:
                 key_name = txt
     if not key_name:
         return None
+
+    if not include_modifiers:
+        return key_name
 
     mods: list[str] = []
     qmods = event.modifiers()
@@ -1174,14 +1020,23 @@ class HotkeyBadgeButton(QPushButton):
     captureFinished = Signal(str)
     captureCancelled = Signal()
 
-    def __init__(self, spec: str = "f6", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        spec: str = "f6",
+        parent: QWidget | None = None,
+        single_key: bool = False,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("hotkeyBadge")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._single_key = bool(single_key)
         self._spec = normalize_hotkey(spec) or "f6"
         self._capturing = False
         self.setText(format_hotkey_badge(self._spec))
         self.clicked.connect(self._begin_capture)
+
+    def hotkey(self) -> str:
+        return self._spec
 
     def set_hotkey(self, spec: str) -> None:
         self._spec = normalize_hotkey(spec) or self._spec
@@ -1230,7 +1085,7 @@ class HotkeyBadgeButton(QPushButton):
         if event.key() == Qt.Key.Key_Escape:
             self._cancel_capture()
             return
-        parsed = qt_event_to_hotkey(event)
+        parsed = qt_event_to_hotkey(event, include_modifiers=not self._single_key)
         if parsed is None:
             return
         self._finish_capture(parsed)
@@ -1297,11 +1152,11 @@ class ToastBanner(QFrame):
             "warning": (TOKENS.ink_secondary, TOKENS.border_bevel_hover),
             "error": (TOKENS.signal_record, TOKENS.signal_record),
         }
-        dot_color, _border_color = colors.get(level, colors["info"])
+        dot_color, border_color = colors.get(level, colors["info"])
         self._dot.setStyleSheet(f"background-color: {dot_color}; border-radius: 3px; border: none;")
         self.setStyleSheet(
             f"QFrame#toastBanner {{ background-color: {TOKENS.surface_section}; "
-            f"border: 1px solid {TOKENS.border_bevel_hover}; "
+            f"border: 1px solid {border_color}; "
             f"border-radius: {TOKENS.radius_control}px; }}"
         )
         self._label.setText(message)
@@ -1574,7 +1429,7 @@ class PixelPickerOverlay(QFrame):
 
 
 class ManualStepOverlay(QFrame):
-    """In-window overlay for inserting a manual macro step (wait, key tap, click, or pixel trigger)."""
+    """In-window overlay for inserting or editing a manual macro step."""
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
@@ -1583,6 +1438,7 @@ class ManualStepOverlay(QFrame):
         )
         self.hide()
         self._on_submit: Callable[[list[dict[str, object]]], None] | None = None
+        self._edit_step_type: str | None = None
         self._picker = PixelPickerOverlay()
         self._picker.colorPicked.connect(self._on_pixel_picked)
         self._picker.cancelled.connect(self._on_picker_cancelled)
@@ -1597,10 +1453,10 @@ class ManualStepOverlay(QFrame):
         lay.setContentsMargins(14, 12, 14, 12)
         lay.setSpacing(8)
 
-        title_lbl = QLabel("ДОБАВИТЬ ШАГ ВРУЧНУЮ", card)
-        title_lbl.setFont(make_display_font(10, bold=True))
-        title_lbl.setStyleSheet(f"color: {TOKENS.ink_primary}; letter-spacing: 0.5px;")
-        lay.addWidget(title_lbl)
+        self._title_lbl = QLabel("ДОБАВИТЬ ШАГ ВРУЧНУЮ", card)
+        self._title_lbl.setFont(make_display_font(10, bold=True))
+        self._title_lbl.setStyleSheet(f"color: {TOKENS.ink_primary}; letter-spacing: 0.5px;")
+        lay.addWidget(self._title_lbl)
 
         self._type_combo = QComboBox(card)
         self._type_combo.addItem("Пауза (Wait)", "wait")
@@ -1610,7 +1466,7 @@ class ManualStepOverlay(QFrame):
         self._type_combo.currentIndexChanged.connect(self._on_type_changed)
         lay.addWidget(self._type_combo)
 
-        # Key input
+        # Key input (single-key capture badge)
         self._key_row = QWidget(card)
         key_lay = QHBoxLayout(self._key_row)
         key_lay.setContentsMargins(0, 0, 0, 0)
@@ -1618,18 +1474,18 @@ class ManualStepOverlay(QFrame):
         key_lbl = QLabel("Клавиша:", self._key_row)
         key_lbl.setObjectName("mutedLabel")
         key_lay.addWidget(key_lbl)
-        self._key_edit = QLineEdit("space", self._key_row)
-        self._key_edit.setFont(make_mono_font(9, bold=True))
-        key_lay.addWidget(self._key_edit, 1)
+        self._key_badge = HotkeyBadgeButton("space", self._key_row, single_key=True)
+        self._key_badge.setToolTip("Нажмите и задайте клавишу на клавиатуре")
+        key_lay.addWidget(self._key_badge, 1)
         lay.addWidget(self._key_row)
 
-        # Click input
+        # Click / mouse input
         self._click_row = QWidget(card)
         click_lay = QHBoxLayout(self._click_row)
         click_lay.setContentsMargins(0, 0, 0, 0)
         click_lay.setSpacing(5)
         self._btn_combo = QComboBox(self._click_row)
-        self._btn_combo.addItems(["left", "right", "middle"])
+        self._btn_combo.addItems(["left", "right", "middle", "x1", "x2"])
         click_lay.addWidget(self._btn_combo)
         self._x_spin = QSpinBox(self._click_row)
         self._x_spin.setRange(-10000, 10000)
@@ -1771,10 +1627,10 @@ class ManualStepOverlay(QFrame):
         cancel_btn = QPushButton("Отмена", card)
         cancel_btn.clicked.connect(self.close_overlay)
         btn_row.addWidget(cancel_btn)
-        ok_btn = QPushButton("Добавить", card)
-        ok_btn.setObjectName("accentBtn")
-        ok_btn.clicked.connect(self._accept)
-        btn_row.addWidget(ok_btn)
+        self._ok_btn = QPushButton("Добавить", card)
+        self._ok_btn.setObjectName("accentBtn")
+        self._ok_btn.clicked.connect(self._accept)
+        btn_row.addWidget(self._ok_btn)
         lay.addLayout(btn_row)
 
         outer.addWidget(card)
@@ -1822,6 +1678,72 @@ class ManualStepOverlay(QFrame):
             win.raise_()
 
     def open_dialog(self, on_submit: Callable[[list[dict[str, object]]], None]) -> None:
+        self._edit_step_type = None
+        self._title_lbl.setText("ДОБАВИТЬ ШАГ ВРУЧНУЮ")
+        self._ok_btn.setText("Добавить")
+        self._type_combo.setEnabled(True)
+        self._btn_combo.setEnabled(True)
+        self._on_submit = on_submit
+        parent = self.parentWidget()
+        if parent is not None:
+            self.setGeometry(0, 0, parent.width(), parent.height())
+        self.show()
+        self.raise_()
+
+    def open_edit_dialog(
+        self,
+        step: dict[str, object],
+        on_submit: Callable[[list[dict[str, object]]], None],
+    ) -> None:
+        """Open overlay pre-populated with an existing step for editing."""
+        stype = str(step.get("type", "wait"))
+        self._edit_step_type = stype
+        self._title_lbl.setText("РЕДАКТИРОВАТЬ ШАГ")
+        self._ok_btn.setText("Сохранить")
+        self._type_combo.setEnabled(False)
+        self._delay_spin.setValue(float(step.get("delay", 0.0)))
+
+        if stype in ("key_down", "key_up"):
+            idx = self._type_combo.findData("key")
+            self._type_combo.setCurrentIndex(max(0, idx))
+            self._key_badge.set_hotkey(str(step.get("key") or "space"))
+        elif stype in ("mouse_down", "mouse_up", "mouse_move"):
+            idx = self._type_combo.findData("click")
+            self._type_combo.setCurrentIndex(max(0, idx))
+            btn = str(step.get("button", "left"))
+            if stype == "mouse_move":
+                self._btn_combo.setEnabled(False)
+            else:
+                self._btn_combo.setEnabled(True)
+                b_idx = self._btn_combo.findText(btn)
+                if b_idx >= 0:
+                    self._btn_combo.setCurrentIndex(b_idx)
+            self._x_spin.setValue(int(step.get("x", 0) or 0))
+            self._y_spin.setValue(int(step.get("y", 0) or 0))
+        elif stype == "wait_pixel":
+            idx = self._type_combo.findData("wait_pixel")
+            self._type_combo.setCurrentIndex(max(0, idx))
+            self._px_x_spin.setValue(int(step.get("x", 0) or 0))
+            self._px_y_spin.setValue(int(step.get("y", 0) or 0))
+            rgb = step.get("rgb") or [255, 255, 255]
+            if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
+                self._px_r_spin.setValue(int(rgb[0]))
+                self._px_g_spin.setValue(int(rgb[1]))
+                self._px_b_spin.setValue(int(rgb[2]))
+                self._refresh_pixel_swatch()
+            self._px_tol_spin.setValue(int(step.get("tolerance", 15)))
+            cond_idx = self._px_cond_combo.findData(str(step.get("condition", "match")))
+            if cond_idx >= 0:
+                self._px_cond_combo.setCurrentIndex(cond_idx)
+            self._px_timeout_spin.setValue(float(step.get("timeout_sec", 10.0)))
+            tout_idx = self._px_ontimeout_combo.findData(str(step.get("on_timeout", "continue")))
+            if tout_idx >= 0:
+                self._px_ontimeout_combo.setCurrentIndex(tout_idx)
+        else:
+            idx = self._type_combo.findData("wait")
+            self._type_combo.setCurrentIndex(max(0, idx))
+
+        self._on_type_changed()
         self._on_submit = on_submit
         parent = self.parentWidget()
         if parent is not None:
@@ -1833,26 +1755,37 @@ class ManualStepOverlay(QFrame):
         self._picker.stop_picking()
         self.hide()
         self._on_submit = None
+        self._edit_step_type = None
 
     def _accept(self) -> None:
         kind = self._type_combo.currentData()
         delay = round(float(self._delay_spin.value()), 4)
         steps: list[dict[str, object]] = []
+        edit_type = self._edit_step_type
+
         if kind == "wait":
             steps.append({"type": "wait", "delay": delay})
         elif kind == "key":
             from core.win_input import resolve_scan_code
 
-            key_name = self._key_edit.text().strip().lower() or "space"
+            key_name = self._key_badge.hotkey().strip().lower() or "space"
             scan, ext = resolve_scan_code(key_name=key_name)
-            steps.append({"type": "key_down", "key": key_name, "scan_code": scan, "extended": ext, "delay": delay})
-            steps.append({"type": "key_up", "key": key_name, "scan_code": scan, "extended": ext, "delay": 0.05})
+            if edit_type in ("key_down", "key_up"):
+                steps.append({"type": edit_type, "key": key_name, "scan_code": scan, "extended": ext, "delay": delay})
+            else:
+                steps.append({"type": "key_down", "key": key_name, "scan_code": scan, "extended": ext, "delay": delay})
+                steps.append({"type": "key_up", "key": key_name, "scan_code": scan, "extended": ext, "delay": 0.05})
         elif kind == "click":
             btn = self._btn_combo.currentText()
             x = int(self._x_spin.value())
             y = int(self._y_spin.value())
-            steps.append({"type": "mouse_down", "button": btn, "x": x, "y": y, "delay": delay})
-            steps.append({"type": "mouse_up", "button": btn, "x": x, "y": y, "delay": 0.04})
+            if edit_type == "mouse_move":
+                steps.append({"type": "mouse_move", "x": x, "y": y, "delay": delay})
+            elif edit_type in ("mouse_down", "mouse_up"):
+                steps.append({"type": edit_type, "button": btn, "x": x, "y": y, "delay": delay})
+            else:
+                steps.append({"type": "mouse_down", "button": btn, "x": x, "y": y, "delay": delay})
+                steps.append({"type": "mouse_up", "button": btn, "x": x, "y": y, "delay": 0.04})
         elif kind == "wait_pixel":
             steps.append(
                 {
@@ -1884,7 +1817,10 @@ class ManualStepOverlay(QFrame):
 
 
 class HudOverlayWidget(QFrame):
-    """Compact hardware HUD telemetry strip shown on top of Roblox."""
+    """Compact interactive hardware HUD telemetry strip shown on top of Roblox without stealing focus."""
+
+    toggleAfkRequested = Signal()
+    stopRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -1893,15 +1829,15 @@ class HudOverlayWidget(QFrame):
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
-            | Qt.WindowType.WindowTransparentForInput
+            | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedHeight(26)
+        self.setFixedHeight(28)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(9, 3, 10, 3)
-        lay.setSpacing(7)
+        lay.setContentsMargins(9, 3, 6, 3)
+        lay.setSpacing(6)
 
         self._dot = QFrame(self)
         self._dot.setFixedSize(6, 6)
@@ -1913,11 +1849,51 @@ class HudOverlayWidget(QFrame):
         self._label.setStyleSheet(f"color: {TOKENS.ink_primary};")
         lay.addWidget(self._label)
 
+        self.afk_btn = QPushButton("AFK", self)
+        self.afk_btn.setFixedHeight(18)
+        self.afk_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.afk_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.afk_btn.setToolTip("Включить/остановить Anti-AFK (без потери фокуса Roblox)")
+        self.afk_btn.setStyleSheet(
+            f"QPushButton {{ background: {TOKENS.surface_elevated}; color: {TOKENS.ink_secondary}; "
+            f"border: 1px solid {TOKENS.border_bevel}; border-radius: 5px; padding: 0 6px; font-size: 9px; font-weight: 700; }}"
+            f"QPushButton:hover {{ color: {TOKENS.ink_primary}; border-color: {TOKENS.border_bevel_hover}; }}"
+        )
+        self.afk_btn.clicked.connect(self.toggleAfkRequested.emit)
+        lay.addWidget(self.afk_btn)
+
+        self.stop_btn = QPushButton("■", self)
+        self.stop_btn.setFixedSize(20, 18)
+        self.stop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.stop_btn.setToolTip("Остановить активные задачи")
+        self.stop_btn.setStyleSheet(
+            f"QPushButton {{ background: {TOKENS.surface_elevated}; color: {TOKENS.ink_secondary}; "
+            f"border: 1px solid {TOKENS.border_bevel}; border-radius: 5px; font-size: 9px; }}"
+            f"QPushButton:hover {{ color: {TOKENS.signal_record}; border-color: {TOKENS.signal_record}; }}"
+        )
+        self.stop_btn.clicked.connect(self.stopRequested.emit)
+        lay.addWidget(self.stop_btn)
+
         self.setStyleSheet(
             f"QFrame#hudOverlay {{ background-color: {TOKENS.surface_hud}; "
             f"border: 1px solid {TOKENS.border_bevel_hover}; border-radius: {TOKENS.radius_control}px; }}"
         )
         self.reposition()
+
+    def showEvent(self, event: object) -> None:
+        super().showEvent(event)  # type: ignore[arg-type]
+        if sys.platform == "win32":
+            try:
+                hwnd = int(self.winId())
+                GWL_EXSTYLE = -20
+                WS_EX_NOACTIVATE = 0x08000000
+                WS_EX_TOOLWINDOW = 0x00000080
+                user32 = ctypes.windll.user32
+                ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+            except Exception:
+                pass
 
     def reposition(self) -> None:
         self.adjustSize()
@@ -1932,8 +1908,10 @@ class HudOverlayWidget(QFrame):
             "recording": TOKENS.signal_record,
             "playing": TOKENS.signal_active,
             "afk": TOKENS.signal_active,
+            "autoclicker": TOKENS.signal_active,
         }
         dot_color = colors.get(state, TOKENS.ink_muted)
         self._dot.setStyleSheet(f"background-color: {dot_color}; border-radius: 3px; border: none;")
         self._label.setText(text)
+        self.stop_btn.setEnabled(state != "idle")
         self.reposition()

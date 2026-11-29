@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import logging
 import random
 import threading
 from typing import Callable
 
 from core import win_input
 
+logger = logging.getLogger(__name__)
+
 ACTION_SPAM = "spam"
 ACTION_HOLD = "hold"
 ACTIVATION_TOGGLE = "toggle"
 ACTIVATION_HOLD = "hold"
 
-MOUSE_TARGETS = {"left", "right", "middle"}
+MOUSE_TARGETS = {"left", "right", "middle", "x1", "x2"}
 
 
 class AutoClickerWorker:
@@ -32,6 +35,7 @@ class AutoClickerWorker:
         self.on_uipi_blocked = on_uipi_blocked
 
         self._lock = threading.Lock()
+        self._input_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._held_button: str | None = None
@@ -98,51 +102,63 @@ class AutoClickerWorker:
         self._release_all_inputs()
 
     def _release_all_inputs(self) -> None:
-        if self._held_button is not None:
-            try:
-                win_input.mouse_up(button=self._held_button)
-            except Exception:
-                pass
+        with self._input_lock:
+            btn = self._held_button
             self._held_button = None
-
-        if self._held_key is not None:
-            try:
-                win_input.key_up(key_name=self._held_key)
-            except Exception:
-                pass
+            key = self._held_key
             self._held_key = None
+
+        if btn is not None:
+            try:
+                win_input.mouse_up(button=btn)
+            except Exception as exc:
+                logger.warning("Failed to release mouse button %s: %s", btn, exc)
+
+        if key is not None:
+            try:
+                win_input.key_up(key_name=key)
+            except Exception as exc:
+                logger.warning("Failed to release key %s: %s", key, exc)
 
     def _press_target(self, target: str) -> bool:
         if target in MOUSE_TARGETS:
             ok = win_input.mouse_down(button=target)
             if ok:
-                self._held_button = target
+                with self._input_lock:
+                    self._held_button = target
             return ok
         ok = win_input.key_down(key_name=target)
         if ok:
-            self._held_key = target
+            with self._input_lock:
+                self._held_key = target
         return ok
 
     def _spam_once(self, target: str) -> bool:
         if target in MOUSE_TARGETS:
             if not win_input.mouse_down(button=target):
                 return False
-            self._held_button = target
+            with self._input_lock:
+                self._held_button = target
             try:
                 self._stop_event.wait(0.015)
             finally:
                 up_ok = win_input.mouse_up(button=target)
-                self._held_button = None
+                with self._input_lock:
+                    if self._held_button == target:
+                        self._held_button = None
             return up_ok
 
         if not win_input.key_down(key_name=target):
             return False
-        self._held_key = target
+        with self._input_lock:
+            self._held_key = target
         try:
             self._stop_event.wait(0.02)
         finally:
             up_ok = win_input.key_up(key_name=target)
-            self._held_key = None
+            with self._input_lock:
+                if self._held_key == target:
+                    self._held_key = None
         return up_ok
 
     def _run(
@@ -166,7 +182,9 @@ class AutoClickerWorker:
                     continue
 
                 if mode == ACTION_HOLD:
-                    if self._held_button is None and self._held_key is None:
+                    with self._input_lock:
+                        has_held = self._held_button is not None or self._held_key is not None
+                    if not has_held:
                         ok = self._press_target(target)
                         if not ok and win_input.consume_input_blocked():
                             if self.on_uipi_blocked is not None:
@@ -187,6 +205,9 @@ class AutoClickerWorker:
                         break
         finally:
             self._release_all_inputs()
+            with self._lock:
+                if self._thread is threading.current_thread():
+                    self._thread = None
             self._emit_status("Автокликер остановлен.")
             if self.on_finished is not None:
                 self.on_finished()

@@ -277,7 +277,7 @@ def get_cursor_pos() -> Tuple[int, int]:
 
 
 _uipi_lock = threading.Lock()
-_last_input_blocked = False
+_thread_uipi_state = threading.local()
 _input_blocked_callback: Callable[[], None] | None = None
 
 
@@ -289,33 +289,31 @@ def set_input_blocked_callback(callback: Callable[[], None] | None) -> None:
 
 
 def consume_input_blocked() -> bool:
-    """Return True if a recent SendInput call returned 0 and clear the flag."""
-    global _last_input_blocked
-    with _uipi_lock:
-        blocked = _last_input_blocked
-        _last_input_blocked = False
-        return blocked
+    """Return True if a recent SendInput call in the current thread returned 0 and clear the flag."""
+    blocked = bool(getattr(_thread_uipi_state, "blocked", False))
+    _thread_uipi_state.blocked = False
+    return blocked
 
 
 def _send_input(*inputs: INPUT, track_uipi: bool = True) -> int:
-    global _last_input_blocked
     if not inputs:
         return 0
     arr = (INPUT * len(inputs))(*inputs)
     sent = int(user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)))
     if track_uipi:
         cb: Callable[[], None] | None = None
-        with _uipi_lock:
-            if sent == 0:
-                _last_input_blocked = True
+        if sent == 0:
+            _thread_uipi_state.blocked = True
+            with _uipi_lock:
                 cb = _input_blocked_callback
-            else:
-                _last_input_blocked = False
+        else:
+            _thread_uipi_state.blocked = False
         if cb is not None:
             try:
                 cb()
-            except Exception:
-                pass
+            except Exception as exc:
+                import logging
+                logging.getLogger(__name__).debug("UIPI callback failed: %s", exc)
     return sent
 
 

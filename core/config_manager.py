@@ -6,6 +6,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import threading
 from typing import Any
 
 from core.paths import get_app_dir
@@ -24,6 +25,7 @@ DEFAULT_HOTKEYS_CONFIG: dict[str, str] = {
     "play": "f7",
     "stop": "f8",
     "autoclicker": "f9",
+    "anti_afk": "f10",
 }
 
 DEFAULT_APP_CONFIG: dict[str, Any] = {
@@ -43,6 +45,7 @@ DEFAULT_RECONNECT_CONFIG: dict[str, Any] = {
     "auto_start_afk": True,
     "auto_start_macro": False,
     "macro_profile": None,
+    "soft_reconnect": True,
 }
 
 DEFAULT_AUTOCLICKER_CONFIG: dict[str, Any] = {
@@ -62,6 +65,7 @@ class ConfigManager:
     """Manage persistent application settings stored in `config.json`."""
 
     def __init__(self, config_path: str | Path | None = None) -> None:
+        self._lock = threading.RLock()
         if config_path is None:
             self.config_path = get_app_dir() / "config.json"
         else:
@@ -117,7 +121,7 @@ class ConfigManager:
         cfg = copy.deepcopy(DEFAULT_HOTKEYS_CONFIG)
         if not isinstance(raw, dict):
             return cfg
-        for action in ("record", "play", "stop", "autoclicker"):
+        for action in ("record", "play", "stop", "autoclicker", "anti_afk"):
             val = raw.get(action)
             if isinstance(val, str):
                 cleaned = "+".join(part.strip().lower() for part in val.split("+") if part.strip())
@@ -157,7 +161,7 @@ class ConfigManager:
             cfg["load_delay_sec"] = max(3.0, min(120.0, delay))
         except (TypeError, ValueError):
             pass
-        for key in ("auto_start_afk", "auto_start_macro"):
+        for key in ("auto_start_afk", "auto_start_macro", "soft_reconnect"):
             if key in raw:
                 cfg[key] = bool(raw[key])
         if "macro_profile" in raw:
@@ -204,51 +208,64 @@ class ConfigManager:
         }
 
     def _atomic_write(self, payload: dict[str, Any]) -> Path:
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.config_path.with_suffix(f"{self.config_path.suffix}.tmp")
-        tmp_path.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        os.replace(tmp_path, self.config_path)
-        return self.config_path
+        with self._lock:
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.config_path.with_name(
+                f"{self.config_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            try:
+                tmp_path.write_text(
+                    json.dumps(payload, indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                os.replace(tmp_path, self.config_path)
+            except Exception:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            return self.config_path
 
     def load(self) -> dict[str, Any]:
         """Load configuration from disk, falling back to defaults if missing or invalid."""
-        if not self.config_path.is_file():
-            return self._default_payload()
-        try:
-            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, ValueError):
-            return self._default_payload()
+        with self._lock:
+            if not self.config_path.is_file():
+                return self._default_payload()
+            try:
+                raw = json.loads(self.config_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, ValueError):
+                return self._default_payload()
 
-        if not isinstance(raw, dict):
-            return self._default_payload()
+            if not isinstance(raw, dict):
+                return self._default_payload()
 
-        anti_afk_raw = raw.get("anti_afk") if isinstance(raw.get("anti_afk"), dict) else raw
-        hotkeys_raw = raw.get("hotkeys") if isinstance(raw.get("hotkeys"), dict) else None
-        app_raw = raw.get("app") if isinstance(raw.get("app"), dict) else None
-        reconnect_raw = raw.get("reconnect") if isinstance(raw.get("reconnect"), dict) else None
-        autoclicker_raw = raw.get("autoclicker") if isinstance(raw.get("autoclicker"), dict) else None
-        return {
-            "anti_afk": self.sanitize_anti_afk(anti_afk_raw),
-            "hotkeys": self.sanitize_hotkeys(hotkeys_raw),
-            "app": self.sanitize_app(app_raw),
-            "reconnect": self.sanitize_reconnect(reconnect_raw),
-            "autoclicker": self.sanitize_autoclicker(autoclicker_raw),
-        }
+            anti_afk_raw = raw.get("anti_afk") if isinstance(raw.get("anti_afk"), dict) else raw
+            hotkeys_raw = raw.get("hotkeys") if isinstance(raw.get("hotkeys"), dict) else None
+            app_raw = raw.get("app") if isinstance(raw.get("app"), dict) else None
+            reconnect_raw = raw.get("reconnect") if isinstance(raw.get("reconnect"), dict) else None
+            autoclicker_raw = raw.get("autoclicker") if isinstance(raw.get("autoclicker"), dict) else None
+            return {
+                "anti_afk": self.sanitize_anti_afk(anti_afk_raw),
+                "hotkeys": self.sanitize_hotkeys(hotkeys_raw),
+                "app": self.sanitize_app(app_raw),
+                "reconnect": self.sanitize_reconnect(reconnect_raw),
+                "autoclicker": self.sanitize_autoclicker(autoclicker_raw),
+            }
 
     def save_reconnect(self, settings: dict[str, Any]) -> Path:
         """Persist ReconnectWatchdog settings into `config.json`."""
-        current = self.load()
-        current["reconnect"] = self.sanitize_reconnect(settings)
-        return self._atomic_write(current)
+        with self._lock:
+            current = self.load()
+            current["reconnect"] = self.sanitize_reconnect(settings)
+            return self._atomic_write(current)
 
     def save_autoclicker(self, settings: dict[str, Any]) -> Path:
         """Persist AutoClicker settings into `config.json`."""
-        current = self.load()
-        current["autoclicker"] = self.sanitize_autoclicker(settings)
-        return self._atomic_write(current)
+        with self._lock:
+            current = self.load()
+            current["autoclicker"] = self.sanitize_autoclicker(settings)
+            return self._atomic_write(current)
 
     def load_anti_afk(self) -> dict[str, Any]:
         """Load normalized Anti-AFK settings."""
@@ -256,9 +273,10 @@ class ConfigManager:
 
     def save_anti_afk(self, settings: dict[str, Any]) -> Path:
         """Persist Anti-AFK settings into `config.json`."""
-        current = self.load()
-        current["anti_afk"] = self.sanitize_anti_afk(settings)
-        return self._atomic_write(current)
+        with self._lock:
+            current = self.load()
+            current["anti_afk"] = self.sanitize_anti_afk(settings)
+            return self._atomic_write(current)
 
     def load_hotkeys(self) -> dict[str, str]:
         """Load normalized global hotkeys."""
@@ -266,9 +284,10 @@ class ConfigManager:
 
     def save_hotkeys(self, hotkeys: dict[str, Any]) -> Path:
         """Persist global hotkeys into `config.json`."""
-        current = self.load()
-        current["hotkeys"] = self.sanitize_hotkeys(hotkeys)
-        return self._atomic_write(current)
+        with self._lock:
+            current = self.load()
+            current["hotkeys"] = self.sanitize_hotkeys(hotkeys)
+            return self._atomic_write(current)
 
     def load_app(self) -> dict[str, Any]:
         """Load normalized application UI/tray/startup settings."""
@@ -276,6 +295,7 @@ class ConfigManager:
 
     def save_app(self, settings: dict[str, Any]) -> Path:
         """Persist application UI/tray/startup settings into `config.json`."""
-        current = self.load()
-        current["app"] = self.sanitize_app(settings)
-        return self._atomic_write(current)
+        with self._lock:
+            current = self.load()
+            current["app"] = self.sanitize_app(settings)
+            return self._atomic_write(current)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import threading
 from typing import Any
@@ -10,6 +11,8 @@ from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from backend.service import BackendCallbacks, MacroSuiteService
 
+logger = logging.getLogger(__name__)
+
 
 class StatusMonitorThread(QThread):
     """Background QThread polling Roblox window status and AFK inactivity off the GUI thread."""
@@ -17,6 +20,8 @@ class StatusMonitorThread(QThread):
     robloxActiveChanged = Signal(bool)
     robloxStateChanged = Signal(str)
     inactivityUpdated = Signal(float)
+    watchdogStatusChanged = Signal(str)
+    watchdogStatusChanged = Signal(str)
 
     def __init__(self, service: MacroSuiteService, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -24,6 +29,7 @@ class StatusMonitorThread(QThread):
         self._stop_event = threading.Event()
         self._last_roblox_active: bool | None = None
         self._last_roblox_state: str | None = None
+        self._last_watchdog_status: str | None = None
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -40,9 +46,13 @@ class StatusMonitorThread(QThread):
                 if active != self._last_roblox_active:
                     self._last_roblox_active = active
                     self.robloxActiveChanged.emit(active)
+                wd_status = self._service.watchdog.status_summary
+                if wd_status != self._last_watchdog_status:
+                    self._last_watchdog_status = wd_status
+                    self.watchdogStatusChanged.emit(wd_status)
                 self.inactivityUpdated.emit(self._service.get_inactivity_elapsed())
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("StatusMonitorThread poll error: %s", exc)
             self._stop_event.wait(0.25)
 
 
@@ -63,6 +73,7 @@ class BackendController(QObject):
     robloxActiveChanged = Signal(bool)
     robloxStateChanged = Signal(str)
     inactivityUpdated = Signal(float)
+    watchdogStatusChanged = Signal(str)
 
     def __init__(self, service: MacroSuiteService | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -94,6 +105,7 @@ class BackendController(QObject):
         self._monitor.robloxActiveChanged.connect(self.robloxActiveChanged)
         self._monitor.robloxStateChanged.connect(self.robloxStateChanged)
         self._monitor.inactivityUpdated.connect(self.inactivityUpdated)
+        self._monitor.watchdogStatusChanged.connect(self.watchdogStatusChanged)
 
         self.hotkeyTriggered.connect(self._on_hotkey_action, Qt.ConnectionType.QueuedConnection)
         self.recordingFinished.connect(self._on_recording_finished_cleanup, Qt.ConnectionType.QueuedConnection)
@@ -147,6 +159,8 @@ class BackendController(QObject):
             self.stop_all()
         elif action == "autoclicker":
             self.toggle_autoclicker()
+        elif action == "anti_afk":
+            self.toggle_anti_afk()
         elif action == "autoclicker_press":
             self.service.start_autoclicker()
         elif action == "autoclicker_release":

@@ -127,9 +127,6 @@ class CustomTitleBar(QFrame):
             self.roblox_status_lbl.setStyleSheet(f"color: {TOKENS.ink_muted};")
             self.roblox_status_lbl.setToolTip("RobloxPlayerBeta.exe не обнаружен")
 
-    def set_roblox_active(self, active: bool) -> None:
-        self.set_roblox_state("FOREGROUND" if active else "NOT_RUNNING")
-
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             win = self.window()

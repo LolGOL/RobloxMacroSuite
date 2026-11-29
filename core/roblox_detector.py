@@ -244,6 +244,8 @@ def get_roblox_window_rect(hwnd: int | None = None) -> tuple[int, int, int, int]
     target = hwnd if hwnd is not None else find_roblox_window()
     if not target:
         return None
+    if user32.IsIconic(target):
+        return None
     rect = RECT()
     if not user32.GetWindowRect(target, ctypes.byref(rect)):
         return None
