@@ -1,0 +1,640 @@
+"""Low-level Windows API input emulation (64-bit SendInput + hardware scan codes) and window checks."""
+
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import os
+import threading
+import time
+from typing import Any, Callable, Tuple
+
+# Pointer-sized unsigned integer for dwExtraInfo (8 bytes on x64, 4 bytes on x86)
+ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
+
+INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+INPUT_HARDWARE = 2
+
+VK_MENU = 0x12
+SW_MINIMIZE = 6
+SW_RESTORE = 9
+
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+KEYEVENTF_SCANCODE = 0x0008
+
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+MOUSEEVENTF_RIGHTDOWN = 0x0008
+MOUSEEVENTF_RIGHTUP = 0x0010
+MOUSEEVENTF_MIDDLEDOWN = 0x0020
+MOUSEEVENTF_MIDDLEUP = 0x0040
+MOUSEEVENTF_XDOWN = 0x0080
+MOUSEEVENTF_XUP = 0x0100
+MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_HWHEEL = 0x1000
+MOUSEEVENTF_VIRTUALDESK = 0x4000
+MOUSEEVENTF_ABSOLUTE = 0x8000
+
+XBUTTON1 = 0x0001
+XBUTTON2 = 0x0002
+
+SM_XVIRTUALSCREEN = 76
+SM_YVIRTUALSCREEN = 77
+SM_CXVIRTUALSCREEN = 78
+SM_CYVIRTUALSCREEN = 79
+
+MAPVK_VK_TO_VSC = 0
+MAPVK_VK_TO_VSC_EX = 4
+
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", MOUSEINPUT),
+        ("ki", KEYBDINPUT),
+        ("hi", HARDWAREINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("_input",)
+    _fields_ = [
+        ("type", wintypes.DWORD),
+        ("_input", _INPUT_UNION),
+    ]
+
+
+user32 = ctypes.windll.user32
+user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+user32.SendInput.restype = wintypes.UINT
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.IsWindowVisible.argtypes = (wintypes.HWND,)
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.IsIconic.argtypes = (wintypes.HWND,)
+user32.IsIconic.restype = wintypes.BOOL
+user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
+user32.ShowWindow.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.BringWindowToTop.argtypes = (wintypes.HWND,)
+user32.BringWindowToTop.restype = wintypes.BOOL
+user32.AttachThreadInput.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.BOOL)
+user32.AttachThreadInput.restype = wintypes.BOOL
+user32.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
+user32.GetCursorPos.restype = wintypes.BOOL
+
+WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+user32.EnumWindows.argtypes = (WNDENUMPROC, wintypes.LPARAM)
+user32.EnumWindows.restype = wintypes.BOOL
+
+kernel32 = ctypes.windll.kernel32
+kernel32.GetCurrentThreadId.argtypes = ()
+kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = (
+    wintypes.HANDLE,
+    wintypes.DWORD,
+    wintypes.LPWSTR,
+    ctypes.POINTER(wintypes.DWORD),
+)
+kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+kernel32.CloseHandle.restype = wintypes.BOOL
+
+# Hardware Set-1 scan codes (compatible with DirectInput / Roblox)
+SCAN_CODES: dict[str, int] = {
+    "esc": 0x01,
+    "escape": 0x01,
+    "1": 0x02,
+    "2": 0x03,
+    "3": 0x04,
+    "4": 0x05,
+    "5": 0x06,
+    "6": 0x07,
+    "7": 0x08,
+    "8": 0x09,
+    "9": 0x0A,
+    "0": 0x0B,
+    "-": 0x0C,
+    "=": 0x0D,
+    "backspace": 0x0E,
+    "tab": 0x0F,
+    "q": 0x10,
+    "w": 0x11,
+    "e": 0x12,
+    "r": 0x13,
+    "t": 0x14,
+    "y": 0x15,
+    "u": 0x16,
+    "i": 0x17,
+    "o": 0x18,
+    "p": 0x19,
+    "[": 0x1A,
+    "]": 0x1B,
+    "enter": 0x1C,
+    "return": 0x1C,
+    "ctrl": 0x1D,
+    "ctrl_l": 0x1D,
+    "ctrl_r": 0x1D,
+    "a": 0x1E,
+    "s": 0x1F,
+    "d": 0x20,
+    "f": 0x21,
+    "g": 0x22,
+    "h": 0x23,
+    "j": 0x24,
+    "k": 0x25,
+    "l": 0x26,
+    ";": 0x27,
+    "'": 0x28,
+    "`": 0x29,
+    "shift": 0x2A,
+    "shift_l": 0x2A,
+    "\\": 0x2B,
+    "z": 0x2C,
+    "x": 0x2D,
+    "c": 0x2E,
+    "v": 0x2F,
+    "b": 0x30,
+    "n": 0x31,
+    "m": 0x32,
+    ",": 0x33,
+    ".": 0x34,
+    "/": 0x35,
+    "shift_r": 0x36,
+    "alt": 0x38,
+    "alt_l": 0x38,
+    "alt_r": 0x38,
+    "space": 0x39,
+    "caps_lock": 0x3A,
+    "f1": 0x3B,
+    "f2": 0x3C,
+    "f3": 0x3D,
+    "f4": 0x3E,
+    "f5": 0x3F,
+    "f6": 0x40,
+    "f7": 0x41,
+    "f8": 0x42,
+    "f9": 0x43,
+    "f10": 0x44,
+    "f11": 0x57,
+    "f12": 0x58,
+    "num_lock": 0x45,
+    "scroll_lock": 0x46,
+    "home": 0x47,
+    "up": 0x48,
+    "page_up": 0x49,
+    "left": 0x4B,
+    "right": 0x4D,
+    "end": 0x4F,
+    "down": 0x50,
+    "page_down": 0x51,
+    "insert": 0x52,
+    "delete": 0x53,
+    "cmd": 0x5B,
+    "cmd_l": 0x5B,
+    "cmd_r": 0x5C,
+}
+
+EXTENDED_KEYS: set[str] = {
+    "ctrl_r",
+    "alt_r",
+    "home",
+    "up",
+    "page_up",
+    "left",
+    "right",
+    "end",
+    "down",
+    "page_down",
+    "insert",
+    "delete",
+    "cmd",
+    "cmd_l",
+    "cmd_r",
+}
+
+
+def enable_dpi_awareness() -> None:
+    """Enable per-monitor DPI awareness so mouse coordinates match SendInput."""
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+        user32.SetProcessDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
+        user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
+        if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+            return
+    except Exception:
+        pass
+    try:
+        user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
+def get_cursor_pos() -> Tuple[int, int]:
+    """Return physical screen cursor coordinates (x, y) via WinAPI."""
+    pt = wintypes.POINT()
+    if user32.GetCursorPos(ctypes.byref(pt)):
+        return int(pt.x), int(pt.y)
+    return 0, 0
+
+
+_uipi_lock = threading.Lock()
+_last_input_blocked = False
+_input_blocked_callback: Callable[[], None] | None = None
+
+
+def set_input_blocked_callback(callback: Callable[[], None] | None) -> None:
+    """Register a callback invoked when SendInput returns 0 (likely UIPI block)."""
+    global _input_blocked_callback
+    with _uipi_lock:
+        _input_blocked_callback = callback
+
+
+def consume_input_blocked() -> bool:
+    """Return True if a recent SendInput call returned 0 and clear the flag."""
+    global _last_input_blocked
+    with _uipi_lock:
+        blocked = _last_input_blocked
+        _last_input_blocked = False
+        return blocked
+
+
+def _send_input(*inputs: INPUT, track_uipi: bool = True) -> int:
+    global _last_input_blocked
+    if not inputs:
+        return 0
+    arr = (INPUT * len(inputs))(*inputs)
+    sent = int(user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)))
+    if track_uipi:
+        cb: Callable[[], None] | None = None
+        with _uipi_lock:
+            if sent == 0:
+                _last_input_blocked = True
+                cb = _input_blocked_callback
+            else:
+                _last_input_blocked = False
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+    return sent
+
+
+def resolve_scan_code(key_name: str | None = None, vk: int | None = None) -> Tuple[int, bool]:
+    """Resolve a hardware scan code and extended-key flag from key name or virtual key."""
+    if key_name:
+        normalized = key_name.strip().lower()
+        if normalized in SCAN_CODES:
+            return SCAN_CODES[normalized], normalized in EXTENDED_KEYS
+
+    if vk:
+        mapped = int(user32.MapVirtualKeyW(int(vk), MAPVK_VK_TO_VSC_EX))
+        if mapped:
+            prefix = (mapped >> 8) & 0xFF
+            scan = mapped & 0xFF
+            return scan, prefix in (0xE0, 0xE1)
+
+    return 0, False
+
+
+def key_down(key_name: str | None = None, scan_code: int | None = None, extended: bool | None = None, vk: int | None = None) -> bool:
+    """Press a key using hardware scan code (KEYEVENTF_SCANCODE)."""
+    if scan_code is None or scan_code <= 0:
+        scan_code, resolved_ext = resolve_scan_code(key_name=key_name, vk=vk)
+        if extended is None:
+            extended = resolved_ext
+    elif extended is None:
+        extended = bool(key_name and key_name.strip().lower() in EXTENDED_KEYS)
+
+    if scan_code <= 0:
+        return False
+
+    flags = KEYEVENTF_SCANCODE
+    if extended:
+        flags |= KEYEVENTF_EXTENDEDKEY
+
+    inp = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(wVk=0, wScan=scan_code, dwFlags=flags, time=0, dwExtraInfo=0),
+    )
+    return _send_input(inp) == 1
+
+
+def key_up(key_name: str | None = None, scan_code: int | None = None, extended: bool | None = None, vk: int | None = None) -> bool:
+    """Release a key using hardware scan code (KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)."""
+    if scan_code is None or scan_code <= 0:
+        scan_code, resolved_ext = resolve_scan_code(key_name=key_name, vk=vk)
+        if extended is None:
+            extended = resolved_ext
+    elif extended is None:
+        extended = bool(key_name and key_name.strip().lower() in EXTENDED_KEYS)
+
+    if scan_code <= 0:
+        return False
+
+    flags = KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP
+    if extended:
+        flags |= KEYEVENTF_EXTENDEDKEY
+
+    inp = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(wVk=0, wScan=scan_code, dwFlags=flags, time=0, dwExtraInfo=0),
+    )
+    return _send_input(inp) == 1
+
+
+def tap_key(key_name: str, hold_seconds: float = 0.08) -> bool:
+    """Press and release a key with a short hold duration."""
+    if not key_down(key_name=key_name):
+        return False
+    if hold_seconds > 0:
+        time.sleep(hold_seconds)
+    return key_up(key_name=key_name)
+
+
+def _to_absolute_coords(x: int, y: int) -> Tuple[int, int]:
+    vx = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+    vy = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+    vw = max(2, int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)))
+    vh = max(2, int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)))
+
+    abs_x = int(round((x - vx) * 65535 / (vw - 1)))
+    abs_y = int(round((y - vy) * 65535 / (vh - 1)))
+    abs_x = max(0, min(65535, abs_x))
+    abs_y = max(0, min(65535, abs_y))
+    return abs_x, abs_y
+
+
+def move_mouse(x: int, y: int) -> bool:
+    """Move cursor to absolute screen coordinates (x, y)."""
+    abs_x, abs_y = _to_absolute_coords(x, y)
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(
+            dx=abs_x,
+            dy=abs_y,
+            mouseData=0,
+            dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time=0,
+            dwExtraInfo=0,
+        ),
+    )
+    return _send_input(inp) == 1
+
+
+def move_mouse_relative(dx: int, dy: int) -> bool:
+    """Move cursor/camera by relative delta (dx, dy) for 3D camera control."""
+    if dx == 0 and dy == 0:
+        return True
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(
+            dx=int(dx),
+            dy=int(dy),
+            mouseData=0,
+            dwFlags=MOUSEEVENTF_MOVE,
+            time=0,
+            dwExtraInfo=0,
+        ),
+    )
+    return _send_input(inp) == 1
+
+
+def _mouse_button_flags(button: str, is_down: bool) -> Tuple[int, int]:
+    btn = button.strip().lower()
+    if btn == "left":
+        return (MOUSEEVENTF_LEFTDOWN if is_down else MOUSEEVENTF_LEFTUP), 0
+    if btn == "right":
+        return (MOUSEEVENTF_RIGHTDOWN if is_down else MOUSEEVENTF_RIGHTUP), 0
+    if btn == "middle":
+        return (MOUSEEVENTF_MIDDLEDOWN if is_down else MOUSEEVENTF_MIDDLEUP), 0
+    if btn == "x1":
+        return (MOUSEEVENTF_XDOWN if is_down else MOUSEEVENTF_XUP), XBUTTON1
+    if btn == "x2":
+        return (MOUSEEVENTF_XDOWN if is_down else MOUSEEVENTF_XUP), XBUTTON2
+    raise ValueError(f"Unsupported mouse button: {button}")
+
+
+def mouse_down(button: str = "left", x: int | None = None, y: int | None = None) -> bool:
+    """Press a mouse button, optionally moving to (x, y) first."""
+    if x is not None and y is not None:
+        move_mouse(x, y)
+    flags, mouse_data = _mouse_button_flags(button, is_down=True)
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(dx=0, dy=0, mouseData=mouse_data, dwFlags=flags, time=0, dwExtraInfo=0),
+    )
+    return _send_input(inp) == 1
+
+
+def mouse_up(button: str = "left", x: int | None = None, y: int | None = None) -> bool:
+    """Release a mouse button, optionally moving to (x, y) first."""
+    if x is not None and y is not None:
+        move_mouse(x, y)
+    flags, mouse_data = _mouse_button_flags(button, is_down=False)
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(dx=0, dy=0, mouseData=mouse_data, dwFlags=flags, time=0, dwExtraInfo=0),
+    )
+    return _send_input(inp) == 1
+
+
+def mouse_scroll(dx: int = 0, dy: int = 0, x: int | None = None, y: int | None = None) -> bool:
+    """Scroll mouse wheel vertically/horizontally."""
+    if x is not None and y is not None:
+        move_mouse(x, y)
+    sent = 0
+    expected = 0
+    if dy:
+        expected += 1
+        data_y = ctypes.c_uint32(int(dy) * 120).value
+        inp_y = INPUT(
+            type=INPUT_MOUSE,
+            mi=MOUSEINPUT(dx=0, dy=0, mouseData=data_y, dwFlags=MOUSEEVENTF_WHEEL, time=0, dwExtraInfo=0),
+        )
+        sent += _send_input(inp_y)
+    if dx:
+        expected += 1
+        data_x = ctypes.c_uint32(int(dx) * 120).value
+        inp_x = INPUT(
+            type=INPUT_MOUSE,
+            mi=MOUSEINPUT(dx=0, dy=0, mouseData=data_x, dwFlags=MOUSEEVENTF_HWHEEL, time=0, dwExtraInfo=0),
+        )
+        sent += _send_input(inp_x)
+    return expected == 0 or sent == expected
+
+
+def get_active_window_title() -> str:
+    """Return the title of the current foreground window."""
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return ""
+    length = user32.GetWindowTextLengthW(hwnd)
+    if length <= 0:
+        return ""
+    buf = ctypes.create_unicode_buffer(length + 1)
+    user32.GetWindowTextW(hwnd, buf, length + 1)
+    return buf.value
+
+
+def is_roblox_executable_path(exe_path: str) -> bool:
+    """Return True if exe_path points to RobloxPlayerBeta.exe inside %LOCALAPPDATA%\\Roblox\\Versions."""
+    if not exe_path:
+        return False
+
+    norm_exe = os.path.normcase(os.path.normpath(exe_path.strip()))
+    if os.path.basename(norm_exe) != "robloxplayerbeta.exe":
+        return False
+
+    local_app_data = os.environ.get("LOCALAPPDATA") or os.path.join(
+        os.path.expanduser("~"), "AppData", "Local"
+    )
+    versions_dir = os.path.normcase(
+        os.path.normpath(os.path.join(local_app_data, "Roblox", "Versions"))
+    )
+    try:
+        return os.path.commonpath([norm_exe, versions_dir]) == versions_dir
+    except ValueError:
+        return False
+
+
+def _get_process_path_by_pid(pid: int) -> str:
+    """Return full executable path for a process ID, excluding self."""
+    from core.roblox_detector import get_process_path_by_pid
+
+    return get_process_path_by_pid(pid)
+
+
+def get_foreground_process_path() -> str:
+    """Return full executable path of the foreground window's process, excluding self."""
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return ""
+
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return _get_process_path_by_pid(int(pid.value))
+
+
+def is_roblox_active() -> bool:
+    """Check whether the active foreground window belongs to Roblox."""
+    from core.roblox_detector import is_roblox_active as _detector_is_active
+
+    return _detector_is_active()
+
+
+def find_roblox_window() -> int | None:
+    """Find a visible top-level window belonging to Roblox."""
+    from core.roblox_detector import find_roblox_window as _detector_find_window
+
+    return _detector_find_window()
+
+
+def _tap_vk_menu() -> None:
+    """Send a brief Alt (VK_MENU) tap to satisfy Windows foreground lock rules."""
+    down = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(wVk=VK_MENU, wScan=0, dwFlags=0, time=0, dwExtraInfo=0),
+    )
+    up = INPUT(
+        type=INPUT_KEYBOARD,
+        ki=KEYBDINPUT(wVk=VK_MENU, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0),
+    )
+    _send_input(down, up, track_uipi=False)
+
+
+def _activate_window(hwnd: int) -> None:
+    """Bring hwnd to foreground using AttachThreadInput and VK_MENU fallback."""
+    if not hwnd:
+        return
+    fg_hwnd = int(user32.GetForegroundWindow() or 0)
+    if fg_hwnd == hwnd:
+        return
+
+    cur_tid = int(kernel32.GetCurrentThreadId())
+    fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None)) if fg_hwnd else 0
+    target_tid = int(user32.GetWindowThreadProcessId(hwnd, None))
+
+    attached_fg = False
+    attached_target = False
+    try:
+        if fg_tid and fg_tid != cur_tid:
+            attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        if target_tid and target_tid != cur_tid and target_tid != fg_tid:
+            attached_target = bool(user32.AttachThreadInput(cur_tid, target_tid, True))
+
+        user32.BringWindowToTop(hwnd)
+        if not user32.SetForegroundWindow(hwnd):
+            _tap_vk_menu()
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached_target:
+            user32.AttachThreadInput(cur_tid, target_tid, False)
+        if attached_fg:
+            user32.AttachThreadInput(cur_tid, fg_tid, False)
+
+
+def focus_roblox_and_run(action_fn: Callable[[], Any]) -> bool:
+    """Temporarily focus RobloxPlayerBeta.exe, run action_fn, and restore previous window."""
+    if is_roblox_active():
+        result = action_fn()
+        return True if result is None else bool(result)
+
+    prev_hwnd = int(user32.GetForegroundWindow() or 0)
+    roblox_hwnd = find_roblox_window()
+    if not roblox_hwnd:
+        return False
+
+    was_minimized = bool(user32.IsIconic(roblox_hwnd))
+    try:
+        if was_minimized:
+            user32.ShowWindow(roblox_hwnd, SW_RESTORE)
+        _activate_window(roblox_hwnd)
+        time.sleep(0.15)
+        result = action_fn()
+        return True if result is None else bool(result)
+    finally:
+        if was_minimized:
+            user32.ShowWindow(roblox_hwnd, SW_MINIMIZE)
+        if prev_hwnd and prev_hwnd != roblox_hwnd:
+            _activate_window(prev_hwnd)

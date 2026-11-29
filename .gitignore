@@ -1,0 +1,23 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+venv/
+.venv/
+env/
+
+# PyInstaller build artifacts & binaries
+build/
+dist/
+*.exe
+*.spec
+!RobloxMacroSuite.spec
+
+# Logs & temporary files
+*.tmp
+*.log
+
+# Local user data & runtime configs
+profiles/
+config.json

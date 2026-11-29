@@ -1,0 +1,881 @@
+"""Framework-agnostic backend service orchestrating macros, Anti-AFK, profiles, and settings."""
+
+from __future__ import annotations
+
+import copy
+from dataclasses import dataclass, field
+import time
+from typing import Any, Callable
+
+from core import roblox_detector, win_input
+from core.autoclicker import ACTIVATION_HOLD, AutoClickerWorker
+from core.config_manager import (
+    ConfigManager,
+    DEFAULT_ANTI_AFK_CONFIG,
+    DEFAULT_APP_CONFIG,
+    DEFAULT_AUTOCLICKER_CONFIG,
+    DEFAULT_HOTKEYS_CONFIG,
+    DEFAULT_RECONNECT_CONFIG,
+)
+from core.player import (
+    AFK_MODE_PING_PONG,
+    AFK_MODE_RANDOM,
+    AFK_MODE_SAFE_ZOOM,
+    AntiAFKWorker,
+    MacroPlayer,
+)
+from core.profile_manager import ProfileManager
+from core.recorder import MacroRecorder
+from core.roblox_detector import RobloxState
+from backend import autostart
+from backend.hotkeys import GlobalHotkeyService, extract_base_key, normalize_hotkey
+from backend.reconnect_watchdog import ReconnectWatchdog
+
+AFK_KICK_LIMIT_SEC = 20 * 60
+
+AFK_MODE_LABELS: dict[str, str] = {
+    AFK_MODE_RANDOM: "Случайная",
+    AFK_MODE_PING_PONG: "Ping-Pong",
+    AFK_MODE_SAFE_ZOOM: "Безопасный зум",
+}
+
+AFK_MODE_HINTS: dict[str, str] = {
+    AFK_MODE_RANDOM: "Случайная выбранная клавиша с удержанием 0.08–0.25 с.",
+    AFK_MODE_PING_PONG: "W (0.15–0.35 с) → пауза 0.1 с → S (столько же), или A ↔ D — персонаж остаётся на точке.",
+    AFK_MODE_SAFE_ZOOM: "Нажимает I и через 0.2 с возвращает O — не сдвигает персонажа.",
+}
+
+AFK_PRESETS: list[tuple[str, dict[str, Any]]] = [
+    (
+        "Прыжок 15–55с",
+        {
+            "min_interval": 15.0,
+            "max_interval": 55.0,
+            "mode": AFK_MODE_RANDOM,
+            "allowed_keys": ["space"],
+        },
+    ),
+    (
+        "Фарм 60–180с",
+        {
+            "min_interval": 60.0,
+            "max_interval": 180.0,
+            "mode": AFK_MODE_SAFE_ZOOM,
+        },
+    ),
+    (
+        "Пинг 5–10м",
+        {
+            "min_interval": 300.0,
+            "max_interval": 600.0,
+            "mode": AFK_MODE_PING_PONG,
+            "allowed_keys": ["w", "a", "s", "d"],
+        },
+    ),
+]
+
+STEP_TYPE_LABELS: dict[str, str] = {
+    "key_down": "Клавиша ↓",
+    "key_up": "Клавиша ↑",
+    "mouse_move": "Движение",
+    "mouse_move_rel": "Движ. (отн.)",
+    "mouse_down": "Клик ↓",
+    "mouse_up": "Клик ↑",
+    "mouse_scroll": "Прокрутка",
+    "wait": "Пауза",
+    "wait_pixel": "Пиксель",
+}
+
+_MODIFIER_VARIANTS: dict[str, set[str]] = {
+    "ctrl": {"ctrl", "ctrl_l", "ctrl_r"},
+    "alt": {"alt", "alt_l", "alt_r"},
+    "shift": {"shift", "shift_l", "shift_r"},
+    "cmd": {"cmd", "cmd_l", "cmd_r"},
+}
+
+
+def format_step_params(step: dict[str, Any]) -> str:
+    """Format macro step parameters into a compact readable string."""
+    stype = step.get("type", "")
+    if stype in ("key_down", "key_up"):
+        key = str(step.get("key", "?")).upper()
+        scan = step.get("scan_code", 0)
+        return f"{key} (0x{int(scan):02X})"
+    if stype == "mouse_move":
+        return f"X={step.get('x', 0)}, Y={step.get('y', 0)}"
+    if stype == "mouse_move_rel":
+        return f"dX={step.get('dx', 0)}, dY={step.get('dy', 0)}"
+    if stype in ("mouse_down", "mouse_up"):
+        btn = str(step.get("button", "left")).upper()
+        if step.get("x") is None or step.get("y") is None:
+            return btn
+        return f"{btn} ({step.get('x', 0)}, {step.get('y', 0)})"
+    if stype == "mouse_scroll":
+        return f"dx={step.get('dx', 0)}, dy={step.get('dy', 0)}"
+    if stype == "wait":
+        return f"{float(step.get('delay', 0.0)):.3f} с"
+    if stype == "wait_pixel":
+        rgb = step.get("rgb") or (0, 0, 0)
+        cond = "≠" if str(step.get("condition", "match")).lower() == "mismatch" else "="
+        tol = int(step.get("tolerance", 15))
+        tout = float(step.get("timeout_sec", 10.0))
+        return f"({step.get('x', 0)},{step.get('y', 0)}) RGB({rgb[0]},{rgb[1]},{rgb[2]}) {cond}±{tol} [{tout:g}с]"
+    return str(step)
+
+
+@dataclass
+class BackendCallbacks:
+    """Callbacks invoked by MacroSuiteService (potentially from worker threads)."""
+
+    on_status: Callable[[str], None] | None = None
+    on_toast: Callable[[str, str], None] | None = None
+    on_state_changed: Callable[[], None] | None = None
+    on_recorded_step: Callable[[dict[str, Any], int], None] | None = None
+    on_recording_finished: Callable[[list[dict[str, Any]]], None] | None = None
+    on_playback_step: Callable[[int, int], None] | None = None
+    on_playback_finished: Callable[[], None] | None = None
+    on_anti_afk_action: Callable[[str, float, float], None] | None = None
+    on_anti_afk_finished: Callable[[], None] | None = None
+    on_uipi_blocked: Callable[[], None] | None = None
+    on_hotkey_triggered: Callable[[str], None] | None = None
+    on_roblox_action: Callable[[], None] | None = None
+
+
+class MacroSuiteService:
+    """Independent backend owning macro logic, Anti-AFK, profiles, config, and global hotkeys."""
+
+    def __init__(
+        self,
+        config_manager: ConfigManager | None = None,
+        profile_manager: ProfileManager | None = None,
+        callbacks: BackendCallbacks | None = None,
+    ) -> None:
+        self.callbacks = callbacks or BackendCallbacks()
+        self.config_manager = config_manager or ConfigManager()
+        self.profile_manager = profile_manager or ProfileManager()
+
+        loaded = self.config_manager.load()
+        self.afk_config: dict[str, Any] = copy.deepcopy(loaded.get("anti_afk", DEFAULT_ANTI_AFK_CONFIG))
+        self.hotkeys: dict[str, str] = copy.deepcopy(loaded.get("hotkeys", DEFAULT_HOTKEYS_CONFIG))
+        self.app_config: dict[str, Any] = copy.deepcopy(loaded.get("app", DEFAULT_APP_CONFIG))
+        self.reconnect_config: dict[str, Any] = copy.deepcopy(loaded.get("reconnect", DEFAULT_RECONNECT_CONFIG))
+        self.autoclicker_config: dict[str, Any] = copy.deepcopy(loaded.get("autoclicker", DEFAULT_AUTOCLICKER_CONFIG))
+        self.app_config["autostart"] = autostart.is_autostart_enabled()
+
+        self.current_profile_name: str | None = None
+        self.steps: list[dict[str, Any]] = []
+        self.macro_settings: dict[str, Any] = {
+            "loops": 1,
+            "infinite": False,
+            "speed": 1.0,
+            "randomize_timing": True,
+            "record_mouse_move": True,
+            "relative_mouse_mode": False,
+        }
+        self._is_dirty: bool = False
+        self._state_revision: int = 0
+
+        self._last_roblox_action_ts: float = time.monotonic()
+        self._last_uipi_emit_ts: float = 0.0
+
+        self.recorder = MacroRecorder(
+            ignored_keys=self._ignored_keys_from_hotkeys(),
+            on_step=self._handle_recorded_step,
+        )
+        self.player = MacroPlayer(
+            on_status=self._emit_status,
+            on_finished=self._handle_playback_finished,
+            on_step=self._handle_playback_step,
+            on_input_success=self._handle_roblox_action,
+            on_uipi_blocked=self._handle_uipi_blocked,
+        )
+        self.anti_afk = AntiAFKWorker(
+            on_status=self._emit_status,
+            on_action=self._handle_anti_afk_action,
+            on_finished=self._handle_anti_afk_finished,
+            on_uipi_blocked=self._handle_uipi_blocked,
+        )
+        self.autoclicker = AutoClickerWorker(
+            on_status=self._emit_status,
+            on_finished=self._emit_state_changed,
+            on_input_success=self._handle_roblox_action,
+            on_uipi_blocked=self._handle_uipi_blocked,
+        )
+        self.watchdog = ReconnectWatchdog(
+            get_config=lambda: dict(self.reconnect_config),
+            get_inactivity_elapsed=self.get_inactivity_elapsed,
+            on_status=self._emit_status,
+            on_toast=self._emit_toast,
+            on_before_relaunch=self._handle_watchdog_before_relaunch,
+            on_reconnected=self._handle_watchdog_reconnected,
+        )
+        self.hotkey_service = GlobalHotkeyService(
+            bindings=self.hotkeys,
+            callbacks={
+                "record": lambda: self._emit_hotkey("record"),
+                "play": lambda: self._emit_hotkey("play"),
+                "stop": lambda: self._emit_hotkey("stop"),
+                "autoclicker": lambda: self._emit_hotkey("autoclicker"),
+            },
+            on_error=lambda msg: self._emit_toast(msg, "error"),
+            hold_callbacks=self._build_hold_callbacks(),
+        )
+        win_input.set_input_blocked_callback(self._handle_uipi_blocked)
+
+    # ---- Status & capability queries ----
+    @property
+    def is_recording(self) -> bool:
+        return self.recorder.is_recording
+
+    @property
+    def is_playing(self) -> bool:
+        return self.player.is_playing
+
+    @property
+    def is_afk_running(self) -> bool:
+        return self.anti_afk.is_running
+
+    @property
+    def is_autoclicker_running(self) -> bool:
+        return self.autoclicker.is_running
+
+    @property
+    def is_any_active(self) -> bool:
+        return self.is_recording or self.is_playing or self.is_afk_running or self.is_autoclicker_running
+
+    @property
+    def is_dirty(self) -> bool:
+        return self._is_dirty
+
+    @property
+    def state_revision(self) -> int:
+        return self._state_revision
+
+    @property
+    def last_roblox_action_ts(self) -> float:
+        return self._last_roblox_action_ts
+
+    def get_inactivity_elapsed(self) -> float:
+        return min(float(AFK_KICK_LIMIT_SEC), max(0.0, time.monotonic() - self._last_roblox_action_ts))
+
+    def is_roblox_active(self) -> bool:
+        return roblox_detector.is_roblox_active()
+
+    def get_roblox_state(self) -> RobloxState:
+        return roblox_detector.get_roblox_state()
+
+    def _build_hold_callbacks(self) -> dict[str, tuple[Callable[[], None], Callable[[], None]]]:
+        if str(self.autoclicker_config.get("activation_mode", "toggle")) == ACTIVATION_HOLD:
+            return {
+                "autoclicker": (
+                    lambda: self._emit_hotkey("autoclicker_press"),
+                    lambda: self._emit_hotkey("autoclicker_release"),
+                )
+            }
+        return {}
+
+    def _ignored_keys_from_hotkeys(self) -> set[str]:
+        ignored: set[str] = set()
+        for spec in self.hotkeys.values():
+            norm = normalize_hotkey(spec)
+            if not norm:
+                continue
+            for part in norm.split("+"):
+                if part in _MODIFIER_VARIANTS:
+                    ignored.update(_MODIFIER_VARIANTS[part])
+                elif part:
+                    ignored.add(part)
+        return ignored or {"f6", "f7", "f8"}
+
+    # ---- Callback forwarders ----
+    def _emit_status(self, message: str) -> None:
+        if self.callbacks.on_status is not None:
+            self.callbacks.on_status(message)
+
+    def _emit_toast(self, message: str, level: str = "info") -> None:
+        if self.callbacks.on_toast is not None:
+            self.callbacks.on_toast(message, level)
+
+    def _emit_state_changed(self) -> None:
+        if self.callbacks.on_state_changed is not None:
+            self.callbacks.on_state_changed()
+
+    def _emit_hotkey(self, action: str) -> None:
+        if self.callbacks.on_hotkey_triggered is not None:
+            self.callbacks.on_hotkey_triggered(action)
+
+    def _handle_recorded_step(self, step: dict[str, Any], idx: int) -> None:
+        if self.callbacks.on_recorded_step is not None:
+            self.callbacks.on_recorded_step(step, idx)
+
+    def _handle_playback_step(self, idx: int, cycle: int) -> None:
+        if self.callbacks.on_playback_step is not None:
+            self.callbacks.on_playback_step(idx, cycle)
+
+    def _handle_playback_finished(self) -> None:
+        if self.callbacks.on_playback_finished is not None:
+            self.callbacks.on_playback_finished()
+        self._emit_state_changed()
+
+    def _handle_anti_afk_action(self, label: str, hold_sec: float, wait_sec: float) -> None:
+        self._handle_roblox_action()
+        if self.callbacks.on_anti_afk_action is not None:
+            self.callbacks.on_anti_afk_action(label, hold_sec, wait_sec)
+
+    def _handle_anti_afk_finished(self) -> None:
+        if self.callbacks.on_anti_afk_finished is not None:
+            self.callbacks.on_anti_afk_finished()
+        self._emit_state_changed()
+
+    def _handle_roblox_action(self) -> None:
+        self._last_roblox_action_ts = time.monotonic()
+        if self.callbacks.on_roblox_action is not None:
+            self.callbacks.on_roblox_action()
+
+    def _handle_uipi_blocked(self) -> None:
+        now = time.monotonic()
+        if (now - self._last_uipi_emit_ts) >= 5.0:
+            self._last_uipi_emit_ts = now
+            if self.callbacks.on_uipi_blocked is not None:
+                self.callbacks.on_uipi_blocked()
+
+    # ---- Lifecycle & global hotkeys ----
+    def start_hotkeys(self) -> None:
+        self.hotkey_service.start()
+
+    def pause_hotkeys(self) -> None:
+        self.hotkey_service.pause()
+
+    def resume_hotkeys(self) -> None:
+        self.hotkey_service.resume()
+
+    def shutdown(self) -> None:
+        win_input.set_input_blocked_callback(None)
+        if self.recorder.is_recording:
+            self.stop_recording()
+        self.watchdog.stop(wait=True, timeout=1.5)
+        self.autoclicker.stop(wait=True, timeout=1.5)
+        self.player.stop(wait=True, timeout=1.5)
+        self.anti_afk.stop(wait=True, timeout=1.5)
+        self.hotkey_service.stop()
+
+    def update_hotkey(self, action: str, new_spec: str) -> tuple[bool, str]:
+        if action not in ("record", "play", "stop", "autoclicker"):
+            return False, "Неизвестное действие"
+        norm = normalize_hotkey(new_spec)
+        if not norm:
+            return False, "Недопустимая клавиша"
+
+        updated = dict(self.hotkeys)
+        for other_action, other_spec in updated.items():
+            if other_action != action and other_spec == norm:
+                updated[other_action] = updated[action]
+        updated[action] = norm
+
+        self.hotkeys = updated
+        self.recorder.ignored_keys = self._ignored_keys_from_hotkeys()
+        self.config_manager.save_hotkeys(self.hotkeys)
+        self.hotkey_service.update_bindings(self.hotkeys)
+        self._emit_state_changed()
+        return True, f"Хоткей обновлён: {norm.upper()}"
+
+    def reset_hotkeys(self) -> None:
+        self.hotkeys = copy.deepcopy(DEFAULT_HOTKEYS_CONFIG)
+        self.recorder.ignored_keys = self._ignored_keys_from_hotkeys()
+        self.config_manager.save_hotkeys(self.hotkeys)
+        self.hotkey_service.update_bindings(self.hotkeys)
+        self._emit_state_changed()
+
+    # ---- App settings & autostart ----
+    def update_app_setting(self, key: str, value: Any) -> tuple[bool, str]:
+        if key == "autostart":
+            ok, msg = autostart.set_autostart_enabled(bool(value))
+            actual = autostart.is_autostart_enabled()
+            self.app_config["autostart"] = actual
+            self.config_manager.save_app(self.app_config)
+            self._emit_state_changed()
+            return ok, msg
+
+        if key in ("always_on_top", "close_to_tray", "start_minimized", "hud_overlay", "last_profile"):
+            self.app_config[key] = value
+            self.config_manager.save_app(self.app_config)
+            self._emit_state_changed()
+            return True, ""
+
+        return False, "Неизвестный параметр"
+
+    # ---- Profiles & steps ----
+    def list_profiles(self) -> list[str]:
+        return self.profile_manager.list_profiles()
+
+    def load_initial_profile(self) -> str | None:
+        names = self.list_profiles()
+        if not names:
+            self.current_profile_name = None
+            self.steps = []
+            return None
+        preferred = self.app_config.get("last_profile")
+        target = preferred if preferred in names else names[0]
+        self.load_profile(target)
+        return target
+
+    def load_profile(self, name: str) -> dict[str, Any]:
+        if self.is_recording or self.is_playing:
+            raise RuntimeError("Остановите запись или воспроизведение перед сменой профиля.")
+        data = self.profile_manager.load_profile(name)
+        self.current_profile_name = data["name"]
+        self.steps = list(data.get("steps") or [])
+        settings = data.get("settings") or {}
+        if "loops" in settings:
+            self.macro_settings["loops"] = max(1, int(settings["loops"]))
+        if "infinite" in settings:
+            self.macro_settings["infinite"] = bool(settings["infinite"])
+        if "speed" in settings:
+            self.macro_settings["speed"] = max(0.1, float(settings["speed"]))
+        if "randomize_timing" in settings:
+            self.macro_settings["randomize_timing"] = bool(settings["randomize_timing"])
+        if "record_mouse_move" in settings:
+            self.macro_settings["record_mouse_move"] = bool(settings["record_mouse_move"])
+        if "relative_mouse_mode" in settings:
+            self.macro_settings["relative_mouse_mode"] = bool(settings["relative_mouse_mode"])
+
+        self._is_dirty = False
+        self._state_revision += 1
+        self.app_config["last_profile"] = self.current_profile_name
+        self.config_manager.save_app(self.app_config)
+        self._emit_status(f"Загружен профиль «{self.current_profile_name}» ({len(self.steps)} шагов)")
+        self._emit_state_changed()
+        return data
+
+    def create_profile(self, name: str) -> str:
+        safe = self.profile_manager.sanitize_name(name)
+        if self.profile_manager.profile_exists(safe):
+            raise FileExistsError(f"Профиль «{safe}» уже существует.")
+        self.profile_manager.save_profile(safe, self.steps, self._export_macro_settings())
+        self.current_profile_name = safe
+        self._is_dirty = False
+        self._state_revision += 1
+        self.app_config["last_profile"] = safe
+        self.config_manager.save_app(self.app_config)
+        self._emit_status(f"Профиль «{safe}» создан.")
+        self._emit_state_changed()
+        return safe
+
+    def save_current_profile(self) -> str:
+        if not self.current_profile_name:
+            raise ValueError("Нет выбранного профиля.")
+        self.profile_manager.save_profile(
+            self.current_profile_name,
+            self.steps,
+            self._export_macro_settings(),
+        )
+        self._is_dirty = False
+        self._state_revision += 1
+        self._emit_status(f"Профиль «{self.current_profile_name}» сохранён.")
+        self._emit_state_changed()
+        return self.current_profile_name
+
+    def rename_profile(self, new_name: str) -> str:
+        if not self.current_profile_name:
+            raise ValueError("Нет выбранного профиля.")
+        self.profile_manager.rename_profile(self.current_profile_name, new_name)
+        safe = self.profile_manager.sanitize_name(new_name)
+        self.current_profile_name = safe
+        self._state_revision += 1
+        self.app_config["last_profile"] = safe
+        self.config_manager.save_app(self.app_config)
+        self._emit_status(f"Профиль переименован в «{safe}».")
+        self._emit_state_changed()
+        return safe
+
+    def delete_current_profile(self) -> str:
+        if not self.current_profile_name:
+            raise ValueError("Нет выбранного профиля.")
+        if self.is_recording or self.is_playing:
+            raise RuntimeError("Остановите запись или воспроизведение перед удалением профиля.")
+        deleted = self.current_profile_name
+        self.profile_manager.delete_profile(deleted)
+        self.current_profile_name = None
+        self.steps = []
+        self._is_dirty = False
+        self._state_revision += 1
+        self.app_config["last_profile"] = None
+        self.config_manager.save_app(self.app_config)
+        self._emit_status(f"Профиль «{deleted}» удалён.")
+        self._emit_state_changed()
+        return deleted
+
+    def _export_macro_settings(self) -> dict[str, Any]:
+        return {
+            "loops": max(1, int(self.macro_settings.get("loops", 1))),
+            "infinite": bool(self.macro_settings.get("infinite", False)),
+            "speed": max(0.1, float(self.macro_settings.get("speed", 1.0))),
+            "randomize_timing": bool(self.macro_settings.get("randomize_timing", True)),
+            "record_mouse_move": bool(self.macro_settings.get("record_mouse_move", True)),
+            "relative_mouse_mode": bool(self.macro_settings.get("relative_mouse_mode", False)),
+        }
+
+    def update_macro_settings(
+        self,
+        *,
+        loops: int | None = None,
+        infinite: bool | None = None,
+        speed: float | None = None,
+        randomize_timing: bool | None = None,
+        record_mouse_move: bool | None = None,
+        relative_mouse_mode: bool | None = None,
+    ) -> None:
+        changed = False
+        if loops is not None:
+            val = max(1, int(loops))
+            if self.macro_settings.get("loops") != val:
+                self.macro_settings["loops"] = val
+                changed = True
+        if infinite is not None:
+            val_b = bool(infinite)
+            if self.macro_settings.get("infinite") != val_b:
+                self.macro_settings["infinite"] = val_b
+                changed = True
+        if speed is not None:
+            val_f = max(0.1, float(speed))
+            if self.macro_settings.get("speed") != val_f:
+                self.macro_settings["speed"] = val_f
+                changed = True
+        if randomize_timing is not None:
+            val_b = bool(randomize_timing)
+            if self.macro_settings.get("randomize_timing") != val_b:
+                self.macro_settings["randomize_timing"] = val_b
+                changed = True
+        if record_mouse_move is not None:
+            val_b = bool(record_mouse_move)
+            if self.macro_settings.get("record_mouse_move") != val_b:
+                self.macro_settings["record_mouse_move"] = val_b
+                changed = True
+        if relative_mouse_mode is not None:
+            val_b = bool(relative_mouse_mode)
+            if self.macro_settings.get("relative_mouse_mode") != val_b:
+                self.macro_settings["relative_mouse_mode"] = val_b
+                changed = True
+        if changed:
+            self._is_dirty = True
+            self._emit_state_changed()
+
+    def update_step_delay(self, indices: list[int], new_delay: float) -> float:
+        delay = round(max(0.0, float(new_delay)), 4)
+        updated = False
+        for idx in indices:
+            if 0 <= idx < len(self.steps):
+                self.steps[idx]["delay"] = delay
+                updated = True
+        if updated:
+            self._is_dirty = True
+            self._state_revision += 1
+            self._emit_status(f"Задержка обновлена ({delay:.4f} с).")
+            self._emit_state_changed()
+        return delay
+
+    def delete_steps(self, indices: list[int]) -> bool:
+        if self.is_recording or self.is_playing:
+            return False
+        removed = False
+        for idx in sorted(set(indices), reverse=True):
+            if 0 <= idx < len(self.steps):
+                self.steps.pop(idx)
+                removed = True
+        if removed:
+            self._is_dirty = True
+            self._state_revision += 1
+            self._emit_state_changed()
+        return removed
+
+    def move_step(self, index: int, direction: int) -> int | None:
+        """Move a step up (direction=-1) or down (direction=+1). Returns new index or None."""
+        if self.is_recording or self.is_playing:
+            return None
+        target = index + direction
+        if not (0 <= index < len(self.steps) and 0 <= target < len(self.steps)):
+            return None
+        self.steps[index], self.steps[target] = self.steps[target], self.steps[index]
+        self._is_dirty = True
+        self._state_revision += 1
+        self._emit_state_changed()
+        return target
+
+    def insert_step(self, index: int | None, step: dict[str, Any]) -> int | None:
+        """Insert a manual step at index (or append if None)."""
+        if self.is_recording or self.is_playing:
+            return None
+        pos = len(self.steps) if index is None else max(0, min(len(self.steps), int(index)))
+        self.steps.insert(pos, dict(step))
+        self._is_dirty = True
+        self._state_revision += 1
+        self._emit_state_changed()
+        return pos
+
+    def scale_delays(self, factor: float, indices: list[int] | None = None) -> bool:
+        """Scale delays of selected steps (or all steps) by factor."""
+        if self.is_recording or self.is_playing:
+            return False
+        mult = max(0.01, float(factor))
+        targets = indices if indices else list(range(len(self.steps)))
+        changed = False
+        for idx in targets:
+            if 0 <= idx < len(self.steps):
+                old_d = float(self.steps[idx].get("delay", 0.0))
+                self.steps[idx]["delay"] = round(max(0.0, old_d * mult), 4)
+                changed = True
+        if changed:
+            self._is_dirty = True
+            self._state_revision += 1
+            self._emit_status(f"Задержки масштабированы (×{mult:g}).")
+            self._emit_state_changed()
+        return changed
+
+    def prune_mouse_moves(self, min_distance: int = 8) -> int:
+        """Remove redundant mouse_move steps closer than min_distance, preserving total timing."""
+        if self.is_recording or self.is_playing or not self.steps:
+            return 0
+        kept: list[dict[str, Any]] = []
+        last_xy: tuple[int, int] | None = None
+        carry_delay = 0.0
+        removed = 0
+
+        for step in self.steps:
+            stype = step.get("type")
+            if stype == "mouse_move":
+                x = int(step.get("x", 0))
+                y = int(step.get("y", 0))
+                if last_xy is not None and abs(x - last_xy[0]) < min_distance and abs(y - last_xy[1]) < min_distance:
+                    carry_delay += float(step.get("delay", 0.0))
+                    removed += 1
+                    continue
+                new_step = dict(step)
+                if carry_delay > 0:
+                    new_step["delay"] = round(float(new_step.get("delay", 0.0)) + carry_delay, 4)
+                    carry_delay = 0.0
+                kept.append(new_step)
+                last_xy = (x, y)
+            else:
+                new_step = dict(step)
+                if carry_delay > 0:
+                    new_step["delay"] = round(float(new_step.get("delay", 0.0)) + carry_delay, 4)
+                    carry_delay = 0.0
+                kept.append(new_step)
+                if stype in ("mouse_down", "mouse_up") and step.get("x") is not None and step.get("y") is not None:
+                    last_xy = (int(step["x"]), int(step["y"]))
+
+        if removed > 0:
+            self.steps = kept
+            self._is_dirty = True
+            self._state_revision += 1
+            self._emit_status(f"Удалено лишних движений мыши: {removed}")
+            self._emit_state_changed()
+        return removed
+
+    def clear_steps(self) -> bool:
+        if self.is_recording or self.is_playing:
+            return False
+        self.steps = []
+        self._is_dirty = True
+        self._state_revision += 1
+        self._emit_status("Список шагов очищен.")
+        self._emit_state_changed()
+        return True
+
+    # ---- Macro recording & playback ----
+    def toggle_recording(self) -> bool:
+        if self.recorder.is_recording:
+            self.stop_recording()
+            return False
+        if self.player.is_playing:
+            self._emit_status("Сначала остановите воспроизведение.")
+            self._emit_toast("Сначала остановите воспроизведение макроса", "warning")
+            return False
+
+        self.steps = []
+        self._is_dirty = False
+        self._state_revision += 1
+        self.recorder.ignored_keys = self._ignored_keys_from_hotkeys()
+        self.recorder.start(
+            record_mouse_move=bool(self.macro_settings.get("record_mouse_move", True)),
+            relative_mouse_mode=bool(self.macro_settings.get("relative_mouse_mode", False)),
+        )
+        self._emit_status("Идёт запись... Нажмите хоткей записи или стоп.")
+        self._emit_state_changed()
+        return True
+
+    def stop_recording(self) -> list[dict[str, Any]]:
+        if not self.recorder.is_recording:
+            return list(self.steps)
+        recorded = self.recorder.stop()
+        self.steps = recorded
+        self._is_dirty = bool(recorded)
+        self._state_revision += 1
+        if self.callbacks.on_recording_finished is not None:
+            self.callbacks.on_recording_finished(list(self.steps))
+        self._emit_status(f"Запись завершена: {len(self.steps)} шагов.")
+        self._emit_state_changed()
+        return list(self.steps)
+
+    def start_playback(self) -> bool:
+        if self.recorder.is_recording:
+            self.stop_recording()
+        if self.player.is_playing:
+            return False
+        if not self.steps:
+            self._emit_status("Нет шагов для воспроизведения.")
+            self._emit_toast("Список шагов пуст — запишите или загрузите макрос", "warning")
+            return False
+
+        started = self.player.start(
+            steps=self.steps,
+            loops=int(self.macro_settings.get("loops", 1)),
+            infinite=bool(self.macro_settings.get("infinite", False)),
+            speed=float(self.macro_settings.get("speed", 1.0)),
+            randomize_timing=bool(self.macro_settings.get("randomize_timing", True)),
+            require_roblox=lambda: bool(self.afk_config.get("only_roblox", True)),
+        )
+        if started:
+            self._emit_status("Воспроизведение макроса запущено...")
+            self._emit_state_changed()
+        return started
+
+    def stop_playback(self) -> None:
+        if self.player.is_playing:
+            self.player.stop()
+
+    # ---- Anti-AFK config & execution ----
+    def update_afk_config(self, partial: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(self.afk_config)
+        merged.update(partial)
+        sanitized = self.config_manager.sanitize_anti_afk(merged)
+        self.afk_config = sanitized
+        self.config_manager.save_anti_afk(sanitized)
+        return dict(self.afk_config)
+
+    def apply_afk_preset(self, title: str, preset: dict[str, Any]) -> dict[str, Any]:
+        updated = self.update_afk_config(preset)
+        self._emit_status(f"Применён пресет «{title}».")
+        self._emit_toast(f"Пресет применён: {title}", "success")
+        self._emit_state_changed()
+        return updated
+
+    def toggle_anti_afk(self) -> bool:
+        if self.anti_afk.is_running:
+            self.anti_afk.stop()
+            self._emit_state_changed()
+            return False
+
+        min_sec = float(self.afk_config.get("min_interval", 45.0))
+        max_sec = float(self.afk_config.get("max_interval", 150.0))
+        if min_sec <= 0 or max_sec < min_sec:
+            self._emit_toast("Максимум интервала должен быть >= минимума (> 0)", "error")
+            return False
+
+        mode = str(self.afk_config.get("mode", AFK_MODE_RANDOM))
+        keys = list(self.afk_config.get("allowed_keys") or [])
+        if mode == AFK_MODE_RANDOM and not keys:
+            self._emit_toast("Выберите хотя бы одну клавишу для Anti-AFK", "warning")
+            return False
+
+        started = self.anti_afk.start(
+            min_interval=min_sec,
+            max_interval=max_sec,
+            allowed_keys=keys,
+            mode=mode,
+            require_roblox=lambda: bool(self.afk_config.get("only_roblox", True)),
+            auto_focus=lambda: bool(self.afk_config.get("auto_focus", False)),
+        )
+        if started:
+            self._emit_state_changed()
+        return started
+
+    def stop_all(self) -> None:
+        was_running = self.is_any_active
+        if self.recorder.is_recording:
+            self.stop_recording()
+        if self.player.is_playing:
+            self.player.stop()
+        if self.anti_afk.is_running:
+            self.anti_afk.stop()
+        if self.autoclicker.is_running:
+            self.autoclicker.stop()
+        if was_running:
+            self._emit_status("Остановлено.")
+            self._emit_state_changed()
+
+    # ---- AutoClicker & Reconnect Watchdog ----
+    def update_autoclicker_config(self, partial: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(self.autoclicker_config)
+        merged.update(partial)
+        sanitized = self.config_manager.sanitize_autoclicker(merged)
+        old_mode = self.autoclicker_config.get("activation_mode")
+        self.autoclicker_config = sanitized
+        self.config_manager.save_autoclicker(sanitized)
+        if old_mode != sanitized.get("activation_mode"):
+            self.hotkey_service.update_bindings(self.hotkeys, hold_callbacks=self._build_hold_callbacks())
+        self._emit_state_changed()
+        return dict(self.autoclicker_config)
+
+    def start_autoclicker(self) -> bool:
+        if self.autoclicker.is_running:
+            return False
+        cfg = self.autoclicker_config
+        started = self.autoclicker.start(
+            target=str(cfg.get("target", "left")),
+            action_mode=str(cfg.get("action_mode", "spam")),
+            min_ms=int(cfg.get("min_ms", 45)),
+            max_ms=int(cfg.get("max_ms", 85)),
+            require_roblox=lambda: bool(self.autoclicker_config.get("only_roblox", True)),
+        )
+        if started:
+            self._emit_state_changed()
+        return started
+
+    def stop_autoclicker(self) -> None:
+        if self.autoclicker.is_running:
+            self.autoclicker.stop()
+            self._emit_state_changed()
+
+    def toggle_autoclicker(self) -> bool:
+        if self.autoclicker.is_running:
+            self.stop_autoclicker()
+            return False
+        return self.start_autoclicker()
+
+    def update_reconnect_config(self, partial: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(self.reconnect_config)
+        merged.update(partial)
+        sanitized = self.config_manager.sanitize_reconnect(merged)
+        self.reconnect_config = sanitized
+        self.config_manager.save_reconnect(sanitized)
+        self._emit_state_changed()
+        return dict(self.reconnect_config)
+
+    def start_watchdog(self) -> None:
+        self.watchdog.start()
+
+    def stop_watchdog(self) -> None:
+        self.watchdog.stop()
+
+    def _handle_watchdog_before_relaunch(self) -> None:
+        if self.player.is_playing:
+            self.player.stop(wait=True, timeout=1.0)
+        if self.anti_afk.is_running:
+            self.anti_afk.stop(wait=True, timeout=1.0)
+        if self.autoclicker.is_running:
+            self.autoclicker.stop(wait=True, timeout=1.0)
+
+    def _handle_watchdog_reconnected(self) -> None:
+        self._last_roblox_action_ts = time.monotonic()
+        if self.reconnect_config.get("auto_start_afk") and not self.anti_afk.is_running:
+            self.toggle_anti_afk()
+        if self.reconnect_config.get("auto_start_macro"):
+            prof = self.reconnect_config.get("macro_profile")
+            if prof and prof != self.current_profile_name and self.profile_manager.profile_exists(str(prof)):
+                try:
+                    self.load_profile(str(prof))
+                except Exception:
+                    pass
+            if self.steps and not self.player.is_playing:
+                self.start_playback()

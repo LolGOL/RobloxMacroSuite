@@ -1,0 +1,318 @@
+"""Background keyboard and mouse macro recorder using pynput."""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any, Callable
+
+from pynput import keyboard, mouse
+
+from core.win_input import resolve_scan_code
+
+_SPECIAL_KEY_MAP: dict[keyboard.Key, str] = {
+    keyboard.Key.space: "space",
+    keyboard.Key.enter: "enter",
+    keyboard.Key.tab: "tab",
+    keyboard.Key.esc: "esc",
+    keyboard.Key.backspace: "backspace",
+    keyboard.Key.shift: "shift",
+    keyboard.Key.shift_l: "shift_l",
+    keyboard.Key.shift_r: "shift_r",
+    keyboard.Key.ctrl: "ctrl",
+    keyboard.Key.ctrl_l: "ctrl_l",
+    keyboard.Key.ctrl_r: "ctrl_r",
+    keyboard.Key.alt: "alt",
+    keyboard.Key.alt_l: "alt_l",
+    keyboard.Key.alt_r: "alt_r",
+    keyboard.Key.caps_lock: "caps_lock",
+    keyboard.Key.up: "up",
+    keyboard.Key.down: "down",
+    keyboard.Key.left: "left",
+    keyboard.Key.right: "right",
+    keyboard.Key.home: "home",
+    keyboard.Key.end: "end",
+    keyboard.Key.page_up: "page_up",
+    keyboard.Key.page_down: "page_down",
+    keyboard.Key.insert: "insert",
+    keyboard.Key.delete: "delete",
+    keyboard.Key.num_lock: "num_lock",
+    keyboard.Key.scroll_lock: "scroll_lock",
+    keyboard.Key.cmd: "cmd_l",
+    keyboard.Key.cmd_l: "cmd_l",
+    keyboard.Key.cmd_r: "cmd_r",
+    keyboard.Key.f1: "f1",
+    keyboard.Key.f2: "f2",
+    keyboard.Key.f3: "f3",
+    keyboard.Key.f4: "f4",
+    keyboard.Key.f5: "f5",
+    keyboard.Key.f6: "f6",
+    keyboard.Key.f7: "f7",
+    keyboard.Key.f8: "f8",
+    keyboard.Key.f9: "f9",
+    keyboard.Key.f10: "f10",
+    keyboard.Key.f11: "f11",
+    keyboard.Key.f12: "f12",
+}
+
+_MOUSE_BUTTON_MAP: dict[mouse.Button, str] = {
+    mouse.Button.left: "left",
+    mouse.Button.right: "right",
+    mouse.Button.middle: "middle",
+}
+
+
+def normalize_pynput_key(key: keyboard.Key | keyboard.KeyCode) -> tuple[str, int | None, int, bool]:
+    """Extract normalized key name, virtual key code, scan code, and extended flag."""
+    if isinstance(key, keyboard.Key):
+        name = _SPECIAL_KEY_MAP.get(key, getattr(key, "name", str(key)).lower())
+        vk = getattr(getattr(key, "value", None), "vk", None)
+        scan, ext = resolve_scan_code(key_name=name, vk=vk)
+        return name, vk, scan, ext
+
+    vk = getattr(key, "vk", None)
+    char = getattr(key, "char", None)
+    name = ""
+    if char and len(char) == 1 and ord(char) >= 32:
+        name = char.lower()
+    elif vk is not None:
+        if 65 <= vk <= 90 or 48 <= vk <= 57:
+            name = chr(vk).lower()
+        else:
+            name = f"vk_{vk}"
+    else:
+        name = str(key).lower()
+
+    scan, ext = resolve_scan_code(key_name=name, vk=vk)
+    return name, vk, scan, ext
+
+
+_MODIFIER_KEY_NAMES = {
+    "ctrl", "ctrl_l", "ctrl_r",
+    "alt", "alt_l", "alt_r",
+    "shift", "shift_l", "shift_r",
+    "cmd", "cmd_l", "cmd_r",
+}
+
+
+class MacroRecorder:
+    """Non-blocking background recorder for keyboard and mouse events."""
+
+    def __init__(
+        self,
+        ignored_keys: set[str] | None = None,
+        move_sample_interval: float = 0.015,
+        move_min_distance: int = 4,
+        record_mouse_move: bool = True,
+        relative_mouse_mode: bool = False,
+        on_step: Callable[[dict[str, Any], int], None] | None = None,
+    ) -> None:
+        self.ignored_keys = {k.lower() for k in (ignored_keys or {"f6", "f7", "f8"})}
+        self.move_sample_interval = move_sample_interval
+        self.move_min_distance = max(0, int(move_min_distance))
+        self.record_mouse_move = record_mouse_move
+        self.relative_mouse_mode = relative_mouse_mode
+        self.on_step = on_step
+
+        self._lock = threading.Lock()
+        self._recording = False
+        self._steps: list[dict[str, Any]] = []
+        self._last_event_time: float = 0.0
+        self._last_move_time: float = 0.0
+        self._last_move_pos: tuple[int, int] | None = None
+        self._pressed_keys: set[str] = set()
+        self._kb_listener: keyboard.Listener | None = None
+        self._mouse_listener: mouse.Listener | None = None
+
+    @property
+    def is_recording(self) -> bool:
+        with self._lock:
+            return self._recording
+
+    def get_steps_snapshot(self) -> list[dict[str, Any]]:
+        """Return a thread-safe shallow copy of recorded steps."""
+        with self._lock:
+            return [dict(step) for step in self._steps]
+
+    def start(
+        self,
+        record_mouse_move: bool | None = None,
+        relative_mouse_mode: bool | None = None,
+    ) -> None:
+        with self._lock:
+            if self._recording:
+                return
+            if record_mouse_move is not None:
+                self.record_mouse_move = record_mouse_move
+            if relative_mouse_mode is not None:
+                self.relative_mouse_mode = relative_mouse_mode
+            self._steps = []
+            self._pressed_keys.clear()
+            now = time.perf_counter()
+            self._last_event_time = now
+            self._last_move_time = now
+            self._last_move_pos = None
+            self._recording = True
+
+        self._kb_listener = keyboard.Listener(
+            on_press=self._on_key_press,
+            on_release=self._on_key_release,
+        )
+        self._mouse_listener = mouse.Listener(
+            on_move=self._on_mouse_move,
+            on_click=self._on_mouse_click,
+            on_scroll=self._on_mouse_scroll,
+        )
+        self._kb_listener.daemon = True
+        self._mouse_listener.daemon = True
+        self._kb_listener.start()
+        self._mouse_listener.start()
+
+    def stop(self) -> list[dict[str, Any]]:
+        with self._lock:
+            if not self._recording:
+                return [dict(step) for step in self._steps]
+            self._recording = False
+            kb = self._kb_listener
+            ms = self._mouse_listener
+            self._kb_listener = None
+            self._mouse_listener = None
+
+            # Drop dangling modifier key_down events that have no matching key_up
+            dangling_mods = {k for k in self._pressed_keys if k in _MODIFIER_KEY_NAMES}
+            if dangling_mods:
+                for mod in dangling_mods:
+                    for idx in range(len(self._steps) - 1, -1, -1):
+                        step = self._steps[idx]
+                        if step.get("key") == mod:
+                            if step.get("type") == "key_down":
+                                self._steps.pop(idx)
+                            break
+
+            self._pressed_keys.clear()
+            self._last_move_pos = None
+            steps_copy = [dict(step) for step in self._steps]
+
+        if kb is not None:
+            try:
+                kb.stop()
+            except Exception:
+                pass
+        if ms is not None:
+            try:
+                ms.stop()
+            except Exception:
+                pass
+        return steps_copy
+
+    def _append_step(self, step: dict[str, Any]) -> None:
+        callback = self.on_step
+        with self._lock:
+            if not self._recording:
+                return
+            now = time.perf_counter()
+            delay = round(max(0.0, now - self._last_event_time), 4)
+            self._last_event_time = now
+            step["delay"] = delay
+            self._steps.append(step)
+            idx = len(self._steps)
+            step_copy = dict(step)
+        if callback is not None:
+            callback(step_copy, idx)
+
+    def _on_key_press(self, key: keyboard.Key | keyboard.KeyCode) -> None:
+        name, vk, scan, ext = normalize_pynput_key(key)
+        if name in self.ignored_keys or scan <= 0:
+            return
+        with self._lock:
+            if not self._recording or name in self._pressed_keys:
+                return
+            self._pressed_keys.add(name)
+        self._append_step(
+            {
+                "type": "key_down",
+                "key": name,
+                "vk": vk,
+                "scan_code": scan,
+                "extended": ext,
+            }
+        )
+
+    def _on_key_release(self, key: keyboard.Key | keyboard.KeyCode) -> None:
+        name, vk, scan, ext = normalize_pynput_key(key)
+        if name in self.ignored_keys or scan <= 0:
+            return
+        with self._lock:
+            if not self._recording:
+                return
+            self._pressed_keys.discard(name)
+        self._append_step(
+            {
+                "type": "key_up",
+                "key": name,
+                "vk": vk,
+                "scan_code": scan,
+                "extended": ext,
+            }
+        )
+
+    def _on_mouse_move(self, x: int, y: int) -> None:
+        if not self.record_mouse_move:
+            return
+        ix, iy = int(x), int(y)
+        now = time.perf_counter()
+        rel_step: dict[str, Any] | None = None
+        abs_step: dict[str, Any] | None = None
+        with self._lock:
+            if not self._recording:
+                return
+            if (now - self._last_move_time) < self.move_sample_interval:
+                return
+            if self._last_move_pos is not None:
+                dx = ix - self._last_move_pos[0]
+                dy = iy - self._last_move_pos[1]
+                if abs(dx) < self.move_min_distance and abs(dy) < self.move_min_distance:
+                    return
+                if self.relative_mouse_mode:
+                    rel_step = {"type": "mouse_move_rel", "dx": dx, "dy": dy}
+            elif self.relative_mouse_mode:
+                # First move sample establishes baseline position for relative deltas
+                self._last_move_time = now
+                self._last_move_pos = (ix, iy)
+                return
+
+            self._last_move_time = now
+            self._last_move_pos = (ix, iy)
+            if not self.relative_mouse_mode:
+                abs_step = {"type": "mouse_move", "x": ix, "y": iy}
+
+        if rel_step is not None:
+            self._append_step(rel_step)
+        elif abs_step is not None:
+            self._append_step(abs_step)
+
+    def _on_mouse_click(self, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
+        btn_name = _MOUSE_BUTTON_MAP.get(button)
+        if not btn_name:
+            btn_name = getattr(button, "name", "left").lower()
+            if btn_name not in {"left", "right", "middle", "x1", "x2"}:
+                return
+        step: dict[str, Any] = {
+            "type": "mouse_down" if pressed else "mouse_up",
+            "button": btn_name,
+        }
+        if not self.relative_mouse_mode:
+            step["x"] = int(x)
+            step["y"] = int(y)
+        self._append_step(step)
+
+    def _on_mouse_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+        step: dict[str, Any] = {
+            "type": "mouse_scroll",
+            "dx": int(dx),
+            "dy": int(dy),
+        }
+        if not self.relative_mouse_mode:
+            step["x"] = int(x)
+            step["y"] = int(y)
+        self._append_step(step)

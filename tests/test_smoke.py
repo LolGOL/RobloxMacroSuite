@@ -1,0 +1,726 @@
+"""Verification tests for Roblox Macro & Anti-AFK Suite."""
+
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+
+class SmokeTests(unittest.TestCase):
+    def test_input_struct_size_is_40(self) -> None:
+        from core.win_input import INPUT, KEYBDINPUT, MOUSEINPUT, resolve_scan_code
+
+        self.assertEqual(ctypes.sizeof(ctypes.c_void_p), 8, "Expected 64-bit Python runtime")
+        self.assertEqual(ctypes.sizeof(INPUT), 40)
+        self.assertEqual(ctypes.sizeof(MOUSEINPUT), 32)
+        self.assertEqual(ctypes.sizeof(KEYBDINPUT), 24)
+
+        scan_w, ext_w = resolve_scan_code("w")
+        self.assertEqual((scan_w, ext_w), (0x11, False))
+        scan_up, ext_up = resolve_scan_code("up")
+        self.assertEqual((scan_up, ext_up), (0x48, True))
+
+    def test_all_modules_import_cleanly(self) -> None:
+        import backend
+        import backend.autostart
+        import backend.hotkeys
+        import backend.qt_bridge
+        import backend.reconnect_watchdog
+        import backend.service
+        import core
+        import core.autoclicker
+        import core.config_manager
+        import core.paths
+        import core.pixel_trigger
+        import core.player
+        import core.profile_manager
+        import core.recorder
+        import core.roblox_detector
+        import core.win_input
+        import main
+        import ui
+        import ui.app
+        import ui.tabs.afk_tab
+        import ui.tabs.macro_tab
+        import ui.tabs.settings_tab
+        import ui.tabs.utilities_tab
+        import ui.titlebar
+        import ui.widgets
+
+        self.assertTrue(hasattr(main, "main"))
+        self.assertTrue(hasattr(ui.app, "RobloxMacroApp"))
+        self.assertTrue(hasattr(backend.service, "MacroSuiteService"))
+        self.assertTrue(hasattr(backend.qt_bridge, "BackendController"))
+        self.assertTrue(callable(core.win_input.is_roblox_active))
+        self.assertTrue(callable(core.win_input.focus_roblox_and_run))
+
+    def test_paths_meipass_and_frozen_app_dir(self) -> None:
+        from core import paths
+
+        with mock.patch.object(sys, "_MEIPASS", r"C:\Temp\_MEI1234", create=True):
+            resolved = paths.resource_path("assets/style.qss")
+            self.assertEqual(resolved, Path(r"C:\Temp\_MEI1234") / "assets" / "style.qss")
+
+        with (
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch.object(sys, "executable", r"D:\Games\Tools\RobloxMacroSuite.exe"),
+        ):
+            self.assertEqual(paths.get_app_dir(), Path(r"D:\Games\Tools"))
+
+    def test_autostart_command_quoted_and_mocked_winreg(self) -> None:
+        from backend import autostart
+
+        with (
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch.object(sys, "executable", r"C:\Program Files\RobloxMacro\RobloxMacroSuite.exe"),
+        ):
+            cmd = autostart.get_autostart_command()
+            self.assertEqual(cmd, r'"C:\Program Files\RobloxMacro\RobloxMacroSuite.exe"')
+
+        fake_key = mock.MagicMock()
+        fake_key.__enter__.return_value = fake_key
+        with (
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch.object(sys, "executable", r"D:\Apps\RobloxMacroSuite.exe"),
+            mock.patch("backend.autostart.winreg.OpenKey", return_value=fake_key) as open_mock,
+            mock.patch("backend.autostart.winreg.SetValueEx") as set_mock,
+        ):
+            ok, _msg = autostart.set_autostart_enabled(True)
+            self.assertTrue(ok)
+            open_mock.assert_called_once()
+            set_mock.assert_called_once_with(
+                fake_key,
+                autostart.APP_RUN_VALUE_NAME,
+                0,
+                autostart.winreg.REG_SZ,
+                r'"D:\Apps\RobloxMacroSuite.exe"',
+            )
+
+    def test_hotkey_normalization_and_pause_resume(self) -> None:
+        from backend.hotkeys import (
+            GlobalHotkeyService,
+            format_hotkey_badge,
+            normalize_hotkey,
+            to_pynput_hotkey,
+        )
+
+        self.assertEqual(normalize_hotkey("Shift+Ctrl+F6"), "ctrl+shift+f6")
+        self.assertEqual(to_pynput_hotkey("ctrl+shift+f6"), "<ctrl>+<shift>+<f6>")
+        self.assertEqual(format_hotkey_badge("ctrl+f7"), "Ctrl+F7")
+
+        fake_listener = mock.MagicMock()
+        with mock.patch("backend.hotkeys.keyboard.GlobalHotKeys", return_value=fake_listener) as gh_cls:
+            svc = GlobalHotkeyService(
+                bindings={"record": "f6", "play": "f7", "stop": "f8"},
+                callbacks={"record": lambda: None, "play": lambda: None, "stop": lambda: None},
+            )
+            svc.start()
+            self.assertFalse(svc.is_paused)
+            gh_cls.assert_called_once()
+            svc.pause()
+            self.assertTrue(svc.is_paused)
+            fake_listener.stop.assert_called_once()
+            svc.resume()
+            self.assertFalse(svc.is_paused)
+            self.assertEqual(gh_cls.call_count, 2)
+            svc.stop()
+
+    def test_profile_manager_roundtrip_and_cleanup(self) -> None:
+        from core.profile_manager import ProfileManager
+
+        pm = ProfileManager()
+        test_name = "__smoke_test_profile__"
+        sample_steps = [
+            {"type": "key_down", "key": "w", "vk": 87, "scan_code": 0x11, "extended": False, "delay": 0.0},
+            {"type": "key_up", "key": "w", "vk": 87, "scan_code": 0x11, "extended": False, "delay": 0.15},
+        ]
+        sample_settings = {"loops": 3, "infinite": False, "speed": 1.25, "randomize_timing": True}
+
+        saved_path = pm.save_profile(test_name, sample_steps, sample_settings)
+        try:
+            self.assertTrue(saved_path.is_file())
+            self.assertIn(test_name, pm.list_profiles())
+
+            loaded = pm.load_profile(test_name)
+            self.assertEqual(loaded["name"], test_name)
+            self.assertEqual(loaded["steps"], sample_steps)
+            self.assertEqual(loaded["settings"], sample_settings)
+        finally:
+            pm.delete_profile(test_name)
+            self.assertFalse(saved_path.exists())
+
+    def test_is_roblox_executable_path(self) -> None:
+        from core.win_input import is_roblox_executable_path
+
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": r"C:\Users\user\AppData\Local"}):
+            self.assertTrue(
+                is_roblox_executable_path(
+                    r"C:\Users\user\AppData\Local\Roblox\Versions\version-2c6fd5e09aaf4cfa\RobloxPlayerBeta.exe"
+                )
+            )
+            self.assertTrue(
+                is_roblox_executable_path(
+                    r"c:\users\user\appdata\local\roblox\versions\version-1234567890abcdef\robloxplayerbeta.exe"
+                )
+            )
+            self.assertFalse(is_roblox_executable_path(sys.executable))
+            self.assertFalse(is_roblox_executable_path(r"C:\Windows\System32\notepad.exe"))
+            self.assertFalse(is_roblox_executable_path(r"C:\Fake\Roblox\Versions\version-1\RobloxPlayerBeta.exe"))
+            self.assertFalse(
+                is_roblox_executable_path(
+                    r"C:\Users\user\AppData\Local\Roblox\Versions\version-2c6fd5e09aaf4cfa\RobloxStudioBeta.exe"
+                )
+            )
+            self.assertFalse(is_roblox_executable_path(""))
+
+    def test_config_manager_roundtrip_and_fallback(self) -> None:
+        from core.config_manager import (
+            ConfigManager,
+            DEFAULT_ANTI_AFK_CONFIG,
+            DEFAULT_APP_CONFIG,
+            DEFAULT_HOTKEYS_CONFIG,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            cfg_path = Path(tmp_dir) / "config.json"
+            cm = ConfigManager(cfg_path)
+
+            defaults = cm.load_anti_afk()
+            self.assertEqual(defaults, DEFAULT_ANTI_AFK_CONFIG)
+            self.assertEqual(cm.load_hotkeys(), DEFAULT_HOTKEYS_CONFIG)
+            self.assertEqual(cm.load_app(), DEFAULT_APP_CONFIG)
+
+            custom = {
+                "min_interval": 60.0,
+                "max_interval": 180.0,
+                "allowed_keys": ["w", "s", "space"],
+                "mode": "ping_pong",
+                "only_roblox": False,
+                "auto_focus": True,
+            }
+            cm.save_anti_afk(custom)
+            cm.save_hotkeys({"record": "ctrl+f6", "play": "f9", "stop": "f10", "autoclicker": "f11"})
+            cm.save_app({"always_on_top": True, "close_to_tray": False, "start_minimized": True, "autostart": True})
+            self.assertTrue(cfg_path.is_file())
+            self.assertEqual(cm.load_anti_afk(), custom)
+            self.assertEqual(
+                cm.load_hotkeys(),
+                {"record": "ctrl+f6", "play": "f9", "stop": "f10", "autoclicker": "f11"},
+            )
+            self.assertTrue(cm.load_app()["always_on_top"])
+            self.assertTrue(cm.load_app()["start_minimized"])
+
+            cfg_path.write_text("{broken json", encoding="utf-8")
+            self.assertEqual(cm.load_anti_afk(), DEFAULT_ANTI_AFK_CONFIG)
+
+    def test_anti_afk_patterns(self) -> None:
+        from core.player import (
+            AFK_MODE_PING_PONG,
+            AFK_MODE_RANDOM,
+            AFK_MODE_SAFE_ZOOM,
+            AntiAFKWorker,
+        )
+
+        worker = AntiAFKWorker()
+        events: list[tuple[str, str | float]] = []
+
+        def fake_down(key_name: str | None = None, **_kwargs: object) -> bool:
+            events.append(("down", str(key_name)))
+            return True
+
+        def fake_up(key_name: str | None = None, **_kwargs: object) -> bool:
+            events.append(("up", str(key_name)))
+            return True
+
+        def fake_wait(seconds: float) -> bool:
+            events.append(("wait", round(seconds, 4)))
+            return False
+
+        with (
+            mock.patch("core.win_input.key_down", side_effect=fake_down),
+            mock.patch("core.win_input.key_up", side_effect=fake_up),
+            mock.patch.object(worker._stop_event, "wait", side_effect=fake_wait),
+        ):
+            events.clear()
+            ok, label, hold = worker._execute_pattern(AFK_MODE_PING_PONG, ["w", "s"])
+            self.assertTrue(ok)
+            self.assertEqual(label, "W ↔ S")
+            self.assertGreaterEqual(hold, 0.15)
+            self.assertLessEqual(hold, 0.35)
+            self.assertEqual(events[0], ("down", "w"))
+            self.assertEqual(events[2], ("up", "w"))
+            self.assertEqual(events[3], ("wait", 0.1))
+            self.assertEqual(events[4], ("down", "s"))
+            self.assertEqual(events[6], ("up", "s"))
+            self.assertEqual(events[1], events[5])
+
+            events.clear()
+            ok, label, _dur = worker._execute_pattern(AFK_MODE_SAFE_ZOOM, [])
+            self.assertTrue(ok)
+            self.assertIn("I → O", label)
+            self.assertEqual([e[:2] for e in events], [
+                ("down", "i"),
+                ("wait", 0.08),
+                ("up", "i"),
+                ("wait", 0.2),
+                ("down", "o"),
+                ("wait", 0.08),
+                ("up", "o"),
+            ])
+
+            events.clear()
+            ok, label, hold = worker._execute_pattern(AFK_MODE_RANDOM, ["space"])
+            self.assertTrue(ok)
+            self.assertEqual(label, "SPACE")
+            self.assertEqual(events[0], ("down", "space"))
+            self.assertEqual(events[2], ("up", "space"))
+
+    def test_uipi_blocked_and_focus_roblox_and_run(self) -> None:
+        from core import win_input
+
+        triggered: list[bool] = []
+        win_input.set_input_blocked_callback(lambda: triggered.append(True))
+        try:
+            with mock.patch.object(win_input.user32, "SendInput", return_value=0):
+                self.assertFalse(win_input.key_down("w"))
+                self.assertTrue(triggered)
+                self.assertTrue(win_input.consume_input_blocked())
+                self.assertFalse(win_input.consume_input_blocked())
+        finally:
+            win_input.set_input_blocked_callback(None)
+
+        calls: list[str] = []
+        with (
+            mock.patch.object(win_input, "is_roblox_active", return_value=False),
+            mock.patch.object(win_input, "find_roblox_window", return_value=2222),
+            mock.patch.object(win_input.user32, "GetForegroundWindow", side_effect=[1111, 1111, 2222]),
+            mock.patch.object(win_input.user32, "IsIconic", return_value=1),
+            mock.patch.object(win_input.user32, "ShowWindow", side_effect=lambda hwnd, cmd: calls.append(f"show:{hwnd}:{cmd}") or 1),
+            mock.patch.object(win_input, "_activate_window", side_effect=lambda hwnd: calls.append(f"focus:{hwnd}")),
+            mock.patch("core.win_input.time.sleep", side_effect=lambda sec: calls.append(f"sleep:{sec}")),
+        ):
+            ok = win_input.focus_roblox_and_run(lambda: calls.append("action") or True)
+            self.assertTrue(ok)
+            self.assertEqual(
+                calls,
+                [
+                    "show:2222:9",
+                    "focus:2222",
+                    "sleep:0.15",
+                    "action",
+                    "show:2222:6",
+                    "focus:1111",
+                ],
+            )
+
+    def test_pyside6_ui_instantiation_and_tabs(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QEvent, QPointF, QRect, QSize, Qt
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication, QWidget
+
+        from backend.qt_bridge import BackendController
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.profile_manager import ProfileManager
+        from main import load_stylesheet
+        from ui.app import RobloxMacroApp
+
+        app = QApplication.instance() or QApplication([])
+        qss = load_stylesheet()
+        if qss:
+            app.setStyleSheet(qss)
+
+        def _assert_no_sibling_overlaps(container: QWidget, label: str) -> None:
+            children = [
+                c
+                for c in container.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                if c.isVisible() and c.width() > 0 and c.height() > 0
+            ]
+            c_rect = QRect(0, 0, container.width(), container.height())
+            for idx, a in enumerate(children):
+                self.assertTrue(
+                    c_rect.contains(a.geometry()),
+                    f"{label}: widget {a.objectName() or type(a).__name__} {a.geometry()} outside {c_rect}",
+                )
+                for b in children[idx + 1 :]:
+                    self.assertFalse(
+                        a.geometry().intersects(b.geometry()),
+                        f"{label}: overlap between {a.objectName() or type(a).__name__} {a.geometry()} "
+                        f"and {b.objectName() or type(b).__name__} {b.geometry()}",
+                    )
+                _assert_no_sibling_overlaps(a, f"{label}/{a.objectName() or type(a).__name__}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            pm = ProfileManager(tmp_path / "profiles")
+            service = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            controller = BackendController(service=service)
+            with (
+                mock.patch.object(service, "start_hotkeys"),
+                mock.patch.object(controller._monitor, "start"),
+            ):
+                win = RobloxMacroApp(controller=controller)
+                self.assertEqual(win.size(), QSize(412, 576))
+                self.assertTrue(bool(win.windowFlags() & Qt.WindowType.FramelessWindowHint))
+                self.assertTrue(win.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+                self.assertEqual(win.carousel.count(), 4)
+                self.assertEqual(win.stack.count(), 4)
+                self.assertEqual(win.carousel.currentIndex(), 0)
+
+                win.show()
+                app.processEvents()
+
+                # Check titlebar and bottom nav bar geometry + telemetry
+                win.titlebar.set_roblox_state("BACKGROUND")
+                self.assertEqual(win.titlebar.roblox_status_lbl.text(), "ROBLOX: В ФОНЕ")
+                win.titlebar.status_pill.set_modules(afk=True)
+                self.assertEqual(win.titlebar.status_pill._text, "AFK: ON")
+                app.processEvents()
+                _assert_no_sibling_overlaps(win.titlebar, "titlebar")
+                _assert_no_sibling_overlaps(win.nav_bar, "nav_bar")
+
+                # Verify all 4 screens with non-animated switch for deterministic layout check
+                for idx, page_name in enumerate(("afk_tab", "macro_tab", "utilities_tab", "settings_tab")):
+                    win.carousel.switch_to(idx, animate=False)
+                    app.processEvents()
+                    self.assertEqual(win.nav_bar._current_index, idx)
+                    page = win.carousel.widget(idx)
+                    assert page is not None
+                    self.assertTrue(page.isVisible())
+                    _assert_no_sibling_overlaps(page, page_name)
+
+                # Verify MacroTab steps table is not crushed at 412x576
+                win.carousel.switch_to(1, animate=False)
+                app.processEvents()
+                self.assertGreaterEqual(win.macro_tab.steps_table.height(), 250)
+
+                # Verify Ctrl+Left / Ctrl+Right keyboard shortcuts
+                win.carousel.switch_to(0, animate=False)
+                app.processEvents()
+                QTest.keyClick(win, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+                app.processEvents()
+                self.assertEqual(win.carousel.currentIndex(), 1)
+                QTest.keyClick(win, Qt.Key.Key_Left, Qt.KeyboardModifier.ControlModifier)
+                app.processEvents()
+                self.assertEqual(win.carousel.currentIndex(), 0)
+
+                # Verify drag-to-swipe on background canvas switches screen, while interactive controls are ignored
+                self.assertTrue(win.carousel._is_interactive_widget(win.afk_tab.hero_btn))
+                self.assertFalse(win.carousel._is_interactive_widget(win.afk_tab.hero_canvas))
+                canvas = win.afk_tab.hero_canvas
+                p0 = QPointF(300.0, 40.0)
+                p1 = QPointF(160.0, 40.0)
+                g0 = QPointF(canvas.mapToGlobal(p0.toPoint()))
+                g1 = QPointF(canvas.mapToGlobal(p1.toPoint()))
+                QApplication.sendEvent(
+                    canvas,
+                    QMouseEvent(QEvent.Type.MouseButtonPress, p0, g0, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier),
+                )
+                QApplication.sendEvent(
+                    canvas,
+                    QMouseEvent(QEvent.Type.MouseMove, p1, g1, Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier),
+                )
+                QApplication.sendEvent(
+                    canvas,
+                    QMouseEvent(QEvent.Type.MouseButtonRelease, p1, g1, Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier),
+                )
+                app.processEvents()
+                self.assertEqual(win.carousel.currentIndex(), 1)
+
+                # Exercise animated switches & Hero core pulse
+                win.carousel.switch_to(0, animate=True)
+                win.afk_tab.hero_btn.trigger_pulse()
+                win.afk_tab.hero_btn.set_inactivity(325.0)
+                win.toast.show_toast("Test toast", "success")
+                app.processEvents()
+                win.quit_application()
+                app.processEvents()
+
+    def test_paths_fallback_to_appdata_when_not_writable(self) -> None:
+        from core import paths
+
+        with (
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch.object(sys, "executable", r"C:\Program Files\RobloxMacroSuite\RobloxMacroSuite.exe"),
+            mock.patch.object(paths, "_is_dir_writable", return_value=False),
+            mock.patch.dict(os.environ, {"APPDATA": r"C:\Users\user\AppData\Roaming"}),
+            mock.patch.object(Path, "mkdir"),
+        ):
+            self.assertEqual(paths.get_app_dir(), Path(r"C:\Users\user\AppData\Roaming\RobloxMacroSuite"))
+
+    def test_ignored_keys_with_modifiers_and_dangling_cleanup(self) -> None:
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.profile_manager import ProfileManager
+        from core.recorder import MacroRecorder
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            cm.save_hotkeys({"record": "ctrl+f6", "play": "alt+shift+f7", "stop": "f8"})
+            svc = MacroSuiteService(config_manager=cm, profile_manager=ProfileManager(tmp_path / "profiles"))
+
+            ignored = svc._ignored_keys_from_hotkeys()
+            self.assertTrue({"f6", "f7", "f8", "ctrl", "ctrl_l", "ctrl_r", "alt", "alt_l", "shift", "shift_l"}.issubset(ignored))
+
+        rec = MacroRecorder(ignored_keys={"f6"})
+        with rec._lock:
+            rec._recording = True
+            rec._pressed_keys = {"ctrl_l"}
+            rec._steps = [
+                {"type": "key_down", "key": "w", "scan_code": 0x11, "delay": 0.0},
+                {"type": "key_up", "key": "w", "scan_code": 0x11, "delay": 0.1},
+                {"type": "key_down", "key": "ctrl_l", "scan_code": 0x1D, "delay": 0.05},
+            ]
+        cleaned = rec.stop()
+        self.assertEqual(len(cleaned), 2)
+        self.assertNotIn("ctrl_l", [s.get("key") for s in cleaned])
+
+    def test_recorder_mouse_move_threshold_and_relative_mode(self) -> None:
+        from core.recorder import MacroRecorder
+
+        rec = MacroRecorder(move_sample_interval=0.0, move_min_distance=4, relative_mouse_mode=False)
+        with rec._lock:
+            rec._recording = True
+        rec._on_mouse_move(100, 100)
+        rec._on_mouse_move(102, 101)  # < 4 px, should be ignored
+        rec._on_mouse_move(110, 100)  # >= 4 px, should be recorded
+        steps = rec.stop()
+        self.assertEqual(len(steps), 2)
+        self.assertEqual((steps[0]["x"], steps[0]["y"]), (100, 100))
+        self.assertEqual((steps[1]["x"], steps[1]["y"]), (110, 100))
+
+        rel_rec = MacroRecorder(move_sample_interval=0.0, move_min_distance=4, relative_mouse_mode=True)
+        with rel_rec._lock:
+            rel_rec._recording = True
+        rel_rec._on_mouse_move(200, 200)  # baseline
+        rel_rec._on_mouse_move(212, 190)  # dx=+12, dy=-10
+        rel_steps = rel_rec.stop()
+        self.assertEqual(len(rel_steps), 1)
+        self.assertEqual(rel_steps[0]["type"], "mouse_move_rel")
+        self.assertEqual((rel_steps[0]["dx"], rel_steps[0]["dy"]), (12, -10))
+
+    def test_player_stop_wait_joins_and_releases_inputs(self) -> None:
+        from core.player import MacroPlayer
+
+        released: list[str] = []
+        player = MacroPlayer()
+        steps = [
+            {"type": "key_down", "key": "w", "scan_code": 0x11, "extended": False, "delay": 0.0},
+            {"type": "wait", "delay": 5.0},
+            {"type": "key_up", "key": "w", "scan_code": 0x11, "extended": False, "delay": 0.0},
+        ]
+        with (
+            mock.patch("core.win_input.key_down", return_value=True),
+            mock.patch("core.win_input.key_up", side_effect=lambda key_name=None, **_kw: released.append(str(key_name)) or True),
+        ):
+            started = player.start(steps=steps, loops=1, require_roblox=False)
+            self.assertTrue(started)
+            player.stop(wait=True, timeout=1.5)
+            self.assertFalse(player.is_playing)
+            self.assertIn("w", released)
+
+    def test_service_profiles_dirty_state_and_locks(self) -> None:
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.profile_manager import ProfileManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            svc = MacroSuiteService(
+                config_manager=ConfigManager(tmp_path / "config.json"),
+                profile_manager=ProfileManager(tmp_path / "profiles"),
+            )
+            svc.steps = [
+                {"type": "mouse_move", "x": 100, "y": 100, "delay": 0.1},
+                {"type": "mouse_move", "x": 102, "y": 101, "delay": 0.2},
+                {"type": "wait", "delay": 0.5},
+            ]
+            svc.update_macro_settings(record_mouse_move=False, relative_mouse_mode=True)
+            self.assertTrue(svc.is_dirty)
+
+            svc.create_profile("test_prof")
+            self.assertFalse(svc.is_dirty)
+
+            removed = svc.prune_mouse_moves(min_distance=8)
+            self.assertEqual(removed, 1)
+            self.assertTrue(svc.is_dirty)
+            self.assertAlmostEqual(svc.steps[1]["delay"], 0.7, places=3)
+
+            svc.save_current_profile()
+            loaded = svc.load_profile("test_prof")
+            self.assertFalse(loaded["settings"]["record_mouse_move"])
+            self.assertTrue(loaded["settings"]["relative_mouse_mode"])
+
+            with mock.patch.object(svc.player, "start", return_value=True), mock.patch.object(
+                type(svc), "is_playing", new_callable=mock.PropertyMock, return_value=True
+            ):
+                self.assertFalse(svc.delete_steps([0]))
+                with self.assertRaises(RuntimeError):
+                    svc.load_profile("test_prof")
+
+    def test_roblox_detector_states_and_uwp_matching(self) -> None:
+        from core import roblox_detector
+        from core.roblox_detector import RobloxState
+
+        self.assertTrue(
+            roblox_detector._is_roblox_window_match(r"C:\Roblox\Versions\v1\RobloxPlayerBeta.exe", 0)
+        )
+        self.assertFalse(
+            roblox_detector._is_roblox_window_match(r"C:\Program Files\Google\Chrome\chrome.exe", 123)
+        )
+
+        with (
+            mock.patch.object(roblox_detector.user32, "IsWindowVisible", return_value=1),
+            mock.patch.object(roblox_detector, "get_window_title", return_value="Roblox"),
+        ):
+            self.assertTrue(
+                roblox_detector._is_roblox_window_match(r"C:\Program Files\WindowsApps\ROBLOX\Windows10Universal.exe", 999)
+            )
+
+        with (
+            mock.patch.object(roblox_detector.user32, "IsWindowVisible", return_value=1),
+            mock.patch.object(roblox_detector, "get_window_title", return_value="Calculator"),
+        ):
+            self.assertFalse(
+                roblox_detector._is_roblox_window_match(r"C:\Windows\Windows10Universal.exe", 999)
+            )
+
+        with (
+            mock.patch.object(roblox_detector, "is_roblox_foreground", return_value=True),
+            mock.patch.object(roblox_detector, "is_roblox_process_running", return_value=True),
+        ):
+            self.assertEqual(roblox_detector.get_roblox_state(), RobloxState.FOREGROUND)
+
+        with (
+            mock.patch.object(roblox_detector, "is_roblox_foreground", return_value=False),
+            mock.patch.object(roblox_detector, "is_roblox_process_running", return_value=True),
+        ):
+            self.assertEqual(roblox_detector.get_roblox_state(), RobloxState.BACKGROUND)
+
+        with (
+            mock.patch.object(roblox_detector, "is_roblox_foreground", return_value=False),
+            mock.patch.object(roblox_detector, "is_roblox_process_running", return_value=False),
+        ):
+            self.assertEqual(roblox_detector.get_roblox_state(), RobloxState.NOT_RUNNING)
+
+    def test_wait_pixel_rgb_tolerance_and_timeout(self) -> None:
+        from core.pixel_trigger import evaluate_pixel_condition, rgb_matches
+        from core.player import MacroPlayer
+
+        self.assertTrue(rgb_matches((100, 150, 200), (110, 140, 215), tolerance=15))
+        self.assertFalse(rgb_matches((100, 150, 200), (120, 150, 200), tolerance=15))
+        self.assertTrue(evaluate_pixel_condition((100, 150, 200), (105, 148, 202), tolerance=10, condition="match"))
+        self.assertTrue(evaluate_pixel_condition((10, 10, 10), (200, 200, 200), tolerance=15, condition="mismatch"))
+        self.assertFalse(evaluate_pixel_condition((100, 150, 200), (105, 148, 202), tolerance=10, condition="mismatch"))
+
+        player = MacroPlayer()
+        after_steps: list[str] = []
+        steps = [
+            {
+                "type": "wait_pixel",
+                "x": 10,
+                "y": 20,
+                "rgb": [255, 0, 0],
+                "tolerance": 15,
+                "condition": "match",
+                "timeout_sec": 0.2,
+                "on_timeout": "stop",
+                "delay": 0.0,
+            },
+            {"type": "key_down", "key": "w", "scan_code": 0x11, "extended": False, "delay": 0.0},
+        ]
+        with (
+            mock.patch("core.pixel_trigger.get_pixel_rgb", return_value=(0, 0, 0)),
+            mock.patch("core.win_input.key_down", side_effect=lambda **_kw: after_steps.append("w") or True),
+        ):
+            player.start(steps=steps, loops=1, require_roblox=False)
+            if player._thread is not None:
+                player._thread.join(timeout=2.0)
+            self.assertEqual(after_steps, [])
+
+    def test_reconnect_watchdog_url_and_banner(self) -> None:
+        from backend.reconnect_watchdog import (
+            DISCONNECT_BANNER_RGB,
+            build_roblox_launch_url,
+            is_disconnect_banner_visible,
+        )
+
+        self.assertEqual(
+            build_roblox_launch_url("2753915549"),
+            "roblox://experiences/start?placeId=2753915549",
+        )
+        self.assertEqual(
+            build_roblox_launch_url("2753915549", "abc123XYZ"),
+            "roblox://experiences/start?placeId=2753915549&linkCode=abc123XYZ",
+        )
+        self.assertEqual(
+            build_roblox_launch_url(
+                "2753915549",
+                "https://www.roblox.com/games/2753915549/Blox-Fruits?privateServerLinkCode=VIP_999",
+            ),
+            "roblox://experiences/start?placeId=2753915549&linkCode=VIP_999",
+        )
+        with self.assertRaises(ValueError):
+            build_roblox_launch_url("not_a_number")
+
+        with (
+            mock.patch("core.roblox_detector.get_roblox_window_rect", return_value=(0, 0, 800, 600)),
+            mock.patch("core.pixel_trigger.sample_region_pixels", return_value=[DISCONNECT_BANNER_RGB] * 5),
+        ):
+            self.assertTrue(is_disconnect_banner_visible())
+
+        with (
+            mock.patch("core.roblox_detector.get_roblox_window_rect", return_value=(0, 0, 800, 600)),
+            mock.patch("core.pixel_trigger.sample_region_pixels", return_value=[(255, 255, 255)] * 5),
+        ):
+            self.assertFalse(is_disconnect_banner_visible())
+
+    def test_autoclicker_spam_hold_and_release(self) -> None:
+        from core.autoclicker import ACTION_HOLD, ACTION_SPAM, AutoClickerWorker
+
+        events: list[str] = []
+        worker = AutoClickerWorker()
+
+        with (
+            mock.patch("core.win_input.mouse_down", side_effect=lambda button="left": events.append(f"md:{button}") or True),
+            mock.patch("core.win_input.mouse_up", side_effect=lambda button="left": events.append(f"mu:{button}") or True),
+        ):
+            self.assertTrue(worker.start(target="left", action_mode=ACTION_HOLD, require_roblox=False))
+            import time
+            time.sleep(0.08)
+            worker.stop(wait=True, timeout=1.5)
+            self.assertFalse(worker.is_running)
+            self.assertIn("md:left", events)
+            self.assertIn("mu:left", events)
+
+        events.clear()
+        with (
+            mock.patch("core.win_input.key_down", side_effect=lambda key_name=None, **_kw: events.append(f"kd:{key_name}") or True),
+            mock.patch("core.win_input.key_up", side_effect=lambda key_name=None, **_kw: events.append(f"ku:{key_name}") or True),
+        ):
+            self.assertTrue(
+                worker.start(target="e", action_mode=ACTION_SPAM, min_ms=15, max_ms=25, require_roblox=False)
+            )
+            import time
+            time.sleep(0.08)
+            worker.stop(wait=True, timeout=1.5)
+            self.assertFalse(worker.is_running)
+            self.assertIn("kd:e", events)
+            self.assertIn("ku:e", events)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
