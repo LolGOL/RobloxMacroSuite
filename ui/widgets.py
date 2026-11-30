@@ -19,10 +19,11 @@ from PySide6.QtCore import (
     QSignalBlocker,
     QSize,
     Qt,
+    QTimer,
     Property,
     Signal,
 )
-from PySide6.QtGui import QColor, QIcon, QKeyEvent, QPainter, QPen, QPixmap, QRadialGradient
+from PySide6.QtGui import QColor, QIcon, QImage, QKeyEvent, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QAbstractButton,
     QAbstractItemView,
@@ -49,6 +50,7 @@ from PySide6.QtWidgets import (
 
 from backend.hotkeys import format_hotkey_badge, normalize_hotkey
 from core.i18n import language_changed, tr
+from ui.snipper import RegionSnipperOverlay
 from ui.theme import TOKENS, make_display_font, make_mono_font, refresh_style
 
 
@@ -1483,6 +1485,13 @@ class ManualStepOverlay(QFrame):
         self._picker = PixelPickerOverlay()
         self._picker.colorPicked.connect(self._on_pixel_picked)
         self._picker.cancelled.connect(self._on_picker_cancelled)
+        self._snipper = RegionSnipperOverlay()
+        self._snipper.regionCaptured.connect(self._on_region_captured)
+        self._snipper.regionScaled.connect(self._on_region_scaled)
+        self._snipper.cancelled.connect(self._on_snipper_cancelled)
+        self._img_template_b64 = ""
+        self._img_template_size = [0, 0]
+        self._img_scaled_note = ""
 
         outer = QVBoxLayout(self)
         outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1504,6 +1513,8 @@ class ManualStepOverlay(QFrame):
         self._type_combo.addItem(tr("step_dlg.type_key"), "key")
         self._type_combo.addItem(tr("step_dlg.type_click"), "click")
         self._type_combo.addItem(tr("step_dlg.type_wait_pixel"), "wait_pixel")
+        self._type_combo.addItem(tr("step_dlg.type_click_image"), "click_image")
+        self._type_combo.addItem(tr("step_dlg.type_wait_image"), "wait_image")
         self._type_combo.currentIndexChanged.connect(self._on_type_changed)
         lay.addWidget(self._type_combo)
 
@@ -1671,6 +1682,85 @@ class ManualStepOverlay(QFrame):
 
         lay.addWidget(self._pixel_box)
 
+        # Image template input (click_image / wait_image)
+        self._image_box = QWidget(card)
+        img_lay = QVBoxLayout(self._image_box)
+        img_lay.setContentsMargins(0, 0, 0, 0)
+        img_lay.setSpacing(6)
+
+        img_top = QHBoxLayout()
+        img_top.setSpacing(8)
+
+        self._img_preview = QLabel(self._image_box)
+        self._img_preview.setFixedSize(72, 52)
+        self._img_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._img_preview.setStyleSheet(
+            f"background-color: {TOKENS.surface_recessed}; "
+            f"border: 1px solid {TOKENS.border_bevel}; "
+            f"border-radius: {TOKENS.radius_control}px; color: {TOKENS.ink_muted};"
+        )
+        img_top.addWidget(self._img_preview)
+
+        img_ctrl_col = QVBoxLayout()
+        img_ctrl_col.setSpacing(4)
+        self._img_snip_btn = QPushButton(tr("step_dlg.snip_btn"), self._image_box)
+        self._img_snip_btn.setObjectName("accentBtn")
+        self._img_snip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._img_snip_btn.clicked.connect(self._start_region_snipper)
+        img_ctrl_col.addWidget(self._img_snip_btn)
+
+        self._img_info_lbl = QLabel(tr("step_dlg.img_empty"), self._image_box)
+        self._img_info_lbl.setFont(make_mono_font(8, bold=False))
+        self._img_info_lbl.setStyleSheet(f"color: {TOKENS.ink_secondary};")
+        img_ctrl_col.addWidget(self._img_info_lbl)
+        img_top.addLayout(img_ctrl_col, 1)
+        img_lay.addLayout(img_top)
+
+        thr_row = QHBoxLayout()
+        thr_row.setSpacing(6)
+        self._img_thr_lbl = QLabel(tr("step_dlg.img_threshold_lbl"), self._image_box)
+        self._img_thr_lbl.setObjectName("mutedLabel")
+        thr_row.addWidget(self._img_thr_lbl)
+
+        self._img_thr_slider = QSlider(Qt.Orientation.Horizontal, self._image_box)
+        self._img_thr_slider.setRange(50, 100)
+        self._img_thr_slider.setValue(85)
+        self._img_thr_slider.setToolTip(tr("step_dlg.img_threshold_tip"))
+        thr_row.addWidget(self._img_thr_slider, 1)
+
+        self._img_thr_spin = QSpinBox(self._image_box)
+        self._img_thr_spin.setRange(50, 100)
+        self._img_thr_spin.setValue(85)
+        self._img_thr_spin.setSuffix("%")
+        self._img_thr_spin.setFixedWidth(54)
+        self._img_thr_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self._img_thr_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._img_thr_spin.setToolTip(tr("step_dlg.img_threshold_tip"))
+        thr_row.addWidget(self._img_thr_spin)
+        self._img_thr_slider.valueChanged.connect(self._img_thr_spin.setValue)
+        self._img_thr_spin.valueChanged.connect(self._img_thr_slider.setValue)
+        img_lay.addLayout(thr_row)
+
+        img_tout_row = QHBoxLayout()
+        img_tout_row.setSpacing(6)
+        self._img_timeout_lbl = QLabel(tr("step_dlg.img_timeout_lbl"), self._image_box)
+        self._img_timeout_lbl.setObjectName("mutedLabel")
+        img_tout_row.addWidget(self._img_timeout_lbl)
+
+        self._img_timeout_spin = QDoubleSpinBox(self._image_box)
+        self._img_timeout_spin.setRange(0.5, 300.0)
+        self._img_timeout_spin.setDecimals(1)
+        self._img_timeout_spin.setSingleStep(0.5)
+        self._img_timeout_spin.setValue(10.0)
+        self._img_timeout_spin.setSuffix(tr("afk.sec_suffix"))
+        self._img_timeout_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self._img_timeout_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._img_timeout_spin.setToolTip(tr("step_dlg.img_timeout_tip"))
+        img_tout_row.addWidget(self._img_timeout_spin, 1)
+        img_lay.addLayout(img_tout_row)
+
+        lay.addWidget(self._image_box)
+
         # Delay input
         delay_row = QHBoxLayout()
         delay_row.setSpacing(6)
@@ -1714,11 +1804,14 @@ class ManualStepOverlay(QFrame):
             QSignalBlocker(self._px_cond_combo),
             QSignalBlocker(self._px_ontimeout_combo),
             QSignalBlocker(self._px_timeout_spin),
+            QSignalBlocker(self._img_timeout_spin),
         ):
             self._type_combo.setItemText(0, tr("step_dlg.type_wait"))
             self._type_combo.setItemText(1, tr("step_dlg.type_key"))
             self._type_combo.setItemText(2, tr("step_dlg.type_click"))
             self._type_combo.setItemText(3, tr("step_dlg.type_wait_pixel"))
+            self._type_combo.setItemText(4, tr("step_dlg.type_click_image"))
+            self._type_combo.setItemText(5, tr("step_dlg.type_wait_image"))
             for combo in (self._click_mode_combo, self._px_mode_combo):
                 combo.setItemText(0, tr("step_dlg.coord_screen"))
                 combo.setItemText(1, tr("step_dlg.coord_window"))
@@ -1728,9 +1821,25 @@ class ManualStepOverlay(QFrame):
             self._px_timeout_spin.setSuffix(tr("afk.sec_suffix"))
             self._px_ontimeout_combo.setItemText(0, tr("step_dlg.timeout_continue"))
             self._px_ontimeout_combo.setItemText(1, tr("step_dlg.timeout_stop"))
+            self._img_timeout_spin.setSuffix(tr("afk.sec_suffix"))
         self._key_lbl.setText(tr("step_dlg.key_lbl"))
         self._key_badge.setToolTip(tr("step_dlg.key_tip"))
         self._pick_btn.setText(tr("step_dlg.pick_btn"))
+        self._img_snip_btn.setText(
+            tr("step_dlg.snip_again_btn") if self._img_template_b64 else tr("step_dlg.snip_btn")
+        )
+        self._img_thr_lbl.setText(tr("step_dlg.img_threshold_lbl"))
+        self._img_thr_slider.setToolTip(tr("step_dlg.img_threshold_tip"))
+        self._img_thr_spin.setToolTip(tr("step_dlg.img_threshold_tip"))
+        self._img_timeout_lbl.setText(tr("step_dlg.img_timeout_lbl"))
+        self._img_timeout_spin.setToolTip(tr("step_dlg.img_timeout_tip"))
+        if not self._img_template_b64:
+            self._img_info_lbl.setText(tr("step_dlg.img_empty"))
+        elif self._img_scaled_note:
+            self._img_info_lbl.setText(self._img_scaled_note)
+        else:
+            w, h = self._img_template_size
+            self._img_info_lbl.setText(tr("step_dlg.img_size_info", w=w, h=h))
         self._delay_lbl.setText(tr("step_dlg.delay_lbl"))
         self._cancel_btn.setText(tr("modal.cancel"))
 
@@ -1864,6 +1973,68 @@ class ManualStepOverlay(QFrame):
         self._key_row.setVisible(kind == "key")
         self._click_row.setVisible(kind == "click")
         self._pixel_box.setVisible(kind == "wait_pixel")
+        self._image_box.setVisible(kind in ("click_image", "wait_image"))
+
+    def _set_image_preview(self, image: QImage | None, *, scaled_note: str = "") -> None:
+        from core import vision
+
+        self._img_scaled_note = scaled_note
+        if image is None or image.isNull():
+            self._img_template_b64 = ""
+            self._img_template_size = [0, 0]
+            self._img_preview.clear()
+            self._img_preview.setText("—")
+            self._img_info_lbl.setStyleSheet(f"color: {TOKENS.ink_secondary};")
+            self._img_info_lbl.setText(tr("step_dlg.img_empty"))
+            self._img_snip_btn.setText(tr("step_dlg.snip_btn"))
+            return
+
+        self._img_template_b64 = vision.qimage_to_base64(image, max_size=vision.MAX_TEMPLATE_SIZE)
+        self._img_template_size = [image.width(), image.height()]
+        pix = QPixmap.fromImage(image).scaled(
+            self._img_preview.width() - 4,
+            self._img_preview.height() - 4,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._img_preview.setText("")
+        self._img_preview.setPixmap(pix)
+        self._img_info_lbl.setStyleSheet(
+            f"color: {'#F59E0B' if scaled_note else TOKENS.signal_active};"
+        )
+        self._img_info_lbl.setText(
+            scaled_note or tr("step_dlg.img_size_info", w=image.width(), h=image.height())
+        )
+        self._img_snip_btn.setText(tr("step_dlg.snip_again_btn"))
+
+    def _start_region_snipper(self) -> None:
+        self._img_scaled_note = ""
+        win = self.window()
+        if win is not None and win.isVisible():
+            win.showMinimized()
+            QTimer.singleShot(160, self._snipper.start_snipping)
+        else:
+            self._snipper.start_snipping()
+
+    def _on_region_scaled(self, orig_w: int, orig_h: int, new_w: int, new_h: int) -> None:
+        self._img_scaled_note = tr(
+            "step_dlg.img_scaled_warn", w=new_w, h=new_h, ow=orig_w, oh=orig_h
+        )
+
+    def _on_region_captured(self, image: QImage) -> None:
+        self._set_image_preview(image, scaled_note=self._img_scaled_note)
+        win = self.window()
+        if win is not None:
+            win.showNormal()
+            win.activateWindow()
+            win.raise_()
+
+    def _on_snipper_cancelled(self) -> None:
+        win = self.window()
+        if win is not None:
+            win.showNormal()
+            win.activateWindow()
+            win.raise_()
 
     def _refresh_pixel_swatch(self) -> None:
         r = self._px_r_spin.value()
@@ -1917,6 +2088,9 @@ class ManualStepOverlay(QFrame):
         self._ok_btn.setText(tr("modal.add"))
         self._type_combo.setEnabled(True)
         self._btn_combo.setEnabled(True)
+        self._set_image_preview(None)
+        self._img_thr_spin.setValue(85)
+        self._img_timeout_spin.setValue(10.0)
         self._populate_coord_widgets(
             {"coord_mode": COORD_MODE_SCREEN_ABS, "x": 0, "y": 0},
             self._click_mode_combo,
@@ -1939,6 +2113,22 @@ class ManualStepOverlay(QFrame):
             self.setGeometry(0, 0, parent.width(), parent.height())
         self.show()
         self.raise_()
+
+    def open_image_dialog(
+        self,
+        on_submit: Callable[[list[dict[str, object]]], None],
+        *,
+        kind: str = "click_image",
+        start_snipper: bool = True,
+    ) -> None:
+        """Open overlay pre-selected for image template step and optionally launch snipper."""
+        self.open_dialog(on_submit)
+        idx = self._type_combo.findData(kind)
+        self._type_combo.setCurrentIndex(max(0, idx))
+        self._delay_spin.setValue(0.0)
+        self._on_type_changed()
+        if start_snipper:
+            self._start_region_snipper()
 
     def open_edit_dialog(
         self,
@@ -2001,6 +2191,21 @@ class ManualStepOverlay(QFrame):
             tout_idx = self._px_ontimeout_combo.findData(str(step.get("on_timeout", "continue")))
             if tout_idx >= 0:
                 self._px_ontimeout_combo.setCurrentIndex(tout_idx)
+        elif stype in ("click_image", "wait_image"):
+            from core import vision
+
+            idx = self._type_combo.findData(stype)
+            self._type_combo.setCurrentIndex(max(0, idx))
+            self._img_thr_spin.setValue(max(50, min(100, int(round(float(step.get("threshold", 0.85)) * 100.0)))))
+            self._img_timeout_spin.setValue(max(0.5, min(300.0, float(step.get("timeout_sec", 10.0)))))
+            b64 = str(step.get("template_b64") or "")
+            if b64:
+                try:
+                    self._set_image_preview(vision.base64_to_qimage(b64))
+                except Exception:
+                    self._set_image_preview(None)
+            else:
+                self._set_image_preview(None)
         else:
             idx = self._type_combo.findData("wait")
             self._type_combo.setCurrentIndex(max(0, idx))
@@ -2015,6 +2220,7 @@ class ManualStepOverlay(QFrame):
 
     def close_overlay(self) -> None:
         self._picker.stop_picking()
+        self._snipper.stop_snipping()
         self.hide()
         self._on_submit = None
         self._edit_step_type = None
@@ -2025,7 +2231,22 @@ class ManualStepOverlay(QFrame):
         steps: list[dict[str, object]] = []
         edit_type = self._edit_step_type
 
-        if kind == "wait":
+        if kind in ("click_image", "wait_image"):
+            if not self._img_template_b64:
+                self._img_info_lbl.setStyleSheet(f"color: {TOKENS.signal_record};")
+                self._img_info_lbl.setText(tr("step_dlg.img_need_capture"))
+                return
+            steps.append(
+                {
+                    "type": str(kind),
+                    "template_b64": self._img_template_b64,
+                    "template_size": list(self._img_template_size),
+                    "threshold": round(float(self._img_thr_spin.value()) / 100.0, 2),
+                    "timeout_sec": round(float(self._img_timeout_spin.value()), 2),
+                    "delay": delay,
+                }
+            )
+        elif kind == "wait":
             steps.append({"type": "wait", "delay": delay})
         elif kind == "key":
             from core.win_input import resolve_scan_code

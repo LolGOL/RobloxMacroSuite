@@ -321,6 +321,13 @@ class MacroTab(QWidget):
         self.btn_prune_mouse.clicked.connect(self._prune_mouse_moves)
         tools_row.addWidget(self.btn_prune_mouse)
 
+        self.btn_add_image = QPushButton(tr("macro.btn_add_image"), table_sec)
+        self.btn_add_image.setToolTip(tr("macro.btn_add_image_tip"))
+        self.btn_add_image.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_add_image.setFixedHeight(25)
+        self.btn_add_image.clicked.connect(self._insert_image_step)
+        tools_row.addWidget(self.btn_add_image)
+
         tools_row.addStretch(1)
 
         self.btn_del_step = QPushButton(tr("macro.btn_del"), table_sec)
@@ -416,6 +423,8 @@ class MacroTab(QWidget):
         self.btn_scale_delays.setToolTip(tr("macro.btn_scale_tip"))
         self.btn_prune_mouse.setText(tr("macro.btn_prune"))
         self.btn_prune_mouse.setToolTip(tr("macro.btn_prune_tip"))
+        self.btn_add_image.setText(tr("macro.btn_add_image"))
+        self.btn_add_image.setToolTip(tr("macro.btn_add_image_tip"))
         self.btn_del_step.setText(tr("macro.btn_del"))
         self.btn_del_step.setToolTip(tr("macro.btn_del_tip"))
         self.btn_clear_steps.setText(tr("macro.btn_clear"))
@@ -508,6 +517,7 @@ class MacroTab(QWidget):
                 self.btn_move_up,
                 self.btn_move_down,
                 self.btn_insert_step,
+                self.btn_add_image,
                 self.btn_scale_delays,
                 self.btn_prune_mouse,
                 self.btn_del_step,
@@ -784,7 +794,17 @@ class MacroTab(QWidget):
         if self.manual_modal is None or not (0 <= row < len(self.service.steps)):
             return
         step = self.service.steps[row]
-        if str(step.get("type")) not in ("wait", "key_down", "key_up", "mouse_down", "mouse_up", "mouse_move", "wait_pixel"):
+        if str(step.get("type")) not in (
+            "wait",
+            "key_down",
+            "key_up",
+            "mouse_down",
+            "mouse_up",
+            "mouse_move",
+            "wait_pixel",
+            "click_image",
+            "wait_image",
+        ):
             self.controller.toastRequested.emit(tr("macro.toast_edit_unsupported"), "info")
             return
 
@@ -843,9 +863,7 @@ class MacroTab(QWidget):
                     self.steps_table.selectRow(r)
             self.controller.toastRequested.emit(tr("macro.toast_duplicated", count=len(created)), "success")
 
-    def _insert_manual_step(self) -> None:
-        if self.manual_modal is None:
-            return
+    def _make_insert_callback(self) -> Any:
         rows = self._selected_indices()
         insert_pos = (rows[-1] + 1) if rows else None
 
@@ -863,7 +881,17 @@ class MacroTab(QWidget):
                 self.steps_table.selectRow(last_inserted)
             self.controller.toastRequested.emit(tr("macro.toast_step_added"), "success")
 
-        self.manual_modal.open_dialog(_on_submit)
+        return _on_submit
+
+    def _insert_manual_step(self) -> None:
+        if self.manual_modal is None:
+            return
+        self.manual_modal.open_dialog(self._make_insert_callback())
+
+    def _insert_image_step(self) -> None:
+        if self.manual_modal is None:
+            return
+        self.manual_modal.open_image_dialog(self._make_insert_callback(), kind="click_image", start_snipper=True)
 
     def _scale_delays(self) -> None:
         rows = self._selected_indices()

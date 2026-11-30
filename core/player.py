@@ -10,9 +10,9 @@ import threading
 import time
 from typing import Any, Callable
 
-from core import pixel_trigger, roblox_detector, win_input
+from core import pixel_trigger, roblox_detector, vision, win_input
 from core.i18n import tr
-from core.mouse_bezier import allocate_move_budget
+from core.mouse_bezier import allocate_move_budget, compute_move_duration
 
 logger = logging.getLogger(__name__)
 
@@ -354,6 +354,141 @@ class MacroPlayer:
 
         return False, True
 
+    def _decode_step_template(
+        self,
+        step: dict[str, Any],
+        cache: dict[str, Any],
+    ) -> Any | None:
+        b64 = str(step.get("template_b64") or "").strip()
+        if not b64:
+            logger.warning("Image step '%s' has empty template_b64 — skipping", step.get("type"))
+            self._emit_status(tr("player.image_missing"))
+            return None
+        cached = cache.get(b64)
+        if cached is not None:
+            return cached
+        try:
+            arr = vision.base64_to_rgb_array(b64)
+        except Exception as exc:
+            logger.warning("Failed to decode template_b64 for step '%s': %s", step.get("type"), exc)
+            self._emit_status(tr("player.image_invalid"))
+            return None
+        cache[b64] = arr
+        return arr
+
+    def _wait_for_template(
+        self,
+        template_rgb: Any,
+        *,
+        threshold: float,
+        timeout_sec: float,
+        require_roblox: bool | Callable[[], bool],
+        poll_interval: float = 0.18,
+    ) -> tuple[tuple[int, int, float] | None, bool]:
+        """Poll screen for template_rgb up to timeout_sec. Returns (match_or_None, stopped)."""
+        start_ts = time.perf_counter()
+        while not self._stop_event.is_set():
+            if not self._wait_if_roblox_inactive(require_roblox):
+                return None, True
+            try:
+                match = vision.find_template_on_screen(template_rgb, threshold=threshold)
+            except Exception as exc:
+                logger.debug("Template search error: %s", exc)
+                match = None
+            if match is not None:
+                return match, False
+            if timeout_sec <= 0.0 or (time.perf_counter() - start_ts) >= timeout_sec:
+                return None, False
+            if self._stop_event.wait(poll_interval):
+                return None, True
+        return None, True
+
+    def _execute_image_step(
+        self,
+        step: dict[str, Any],
+        require_roblox: bool | Callable[[], bool],
+        speed: float,
+        screen_metrics: win_input.VirtualScreenMetrics | None,
+        template_cache: dict[str, Any],
+    ) -> tuple[bool, bool]:
+        """Execute 'click_image' or 'wait_image' step. Returns (ok, should_stop)."""
+        stype = str(step.get("type") or "")
+        template_rgb = self._decode_step_template(step, template_cache)
+        if template_rgb is None:
+            return False, False
+
+        threshold = max(0.5, min(1.0, float(step.get("threshold", vision.DEFAULT_MATCH_THRESHOLD))))
+        timeout_sec = max(0.0, float(step.get("timeout_sec", 10.0)))
+        on_timeout = str(step.get("on_timeout", "continue")).strip().lower()
+        size = step.get("template_size") or [template_rgb.shape[1], template_rgb.shape[0]]
+        self._emit_status(
+            tr("player.image_searching", w=int(size[0]), h=int(size[1]), thr=int(round(threshold * 100)))
+        )
+
+        match, stopped = self._wait_for_template(
+            template_rgb,
+            threshold=threshold,
+            timeout_sec=timeout_sec,
+            require_roblox=require_roblox,
+        )
+        if stopped or self._stop_event.is_set():
+            return False, True
+
+        if match is None:
+            logger.warning(
+                "Template (%sx%s, thr=%.2f) not found within %.1fs for step '%s'",
+                size[0],
+                size[1],
+                threshold,
+                timeout_sec,
+                stype,
+            )
+            if stype == "wait_image" and on_timeout == "stop":
+                self._emit_status(tr("player.image_timeout_stop", secs=timeout_sec))
+                return False, True
+            self._emit_status(tr("player.image_timeout_continue", secs=timeout_sec))
+            return False, False
+
+        cx, cy, conf = match
+        if stype == "wait_image":
+            self._emit_status(tr("player.image_found", x=cx, y=cy, conf=int(round(conf * 100))))
+            return True, False
+
+        # click_image: smooth Bezier move to match center and LMB click
+        sx, sy = win_input.get_cursor_pos()
+        dist = math.hypot(cx - sx, cy - sy)
+        move_dur = compute_move_duration(dist, min_duration=0.05, max_duration=0.35, speed=speed)
+        check_hwnd = win_input.get_foreground_hwnd() if self._should_require_roblox(require_roblox) else None
+        on_focus_lost = (lambda: self._wait_if_roblox_inactive(require_roblox)) if check_hwnd else None
+
+        moved = win_input.move_mouse_bezier(
+            cx,
+            cy,
+            move_dur,
+            stop_event=self._stop_event,
+            screen_metrics=screen_metrics,
+            check_hwnd=check_hwnd,
+            on_focus_lost=on_focus_lost,
+        )
+        if not moved or self._stop_event.is_set():
+            return False, self._stop_event.is_set()
+
+        if not self._wait_if_roblox_inactive(require_roblox):
+            return False, True
+
+        clicked = win_input.mouse_down("left")
+        if clicked:
+            with self._input_lock:
+                self._held_buttons.add("left")
+            interrupted = self._stop_event.wait(0.03)
+            win_input.mouse_up("left")
+            with self._input_lock:
+                self._held_buttons.discard("left")
+            if interrupted:
+                return False, True
+        self._emit_status(tr("player.image_clicked", x=cx, y=cy, conf=int(round(conf * 100))))
+        return clicked, False
+
     def _plan_smooth_move(self, step: dict[str, Any], base_delay: float, speed: float) -> tuple[float, float]:
         """Compute (pre_sleep, move_duration) for smooth Bezier mouse transitions."""
         stype = step.get("type")
@@ -449,14 +584,20 @@ class MacroPlayer:
     ) -> None:
         cycle = 0
         stopped_by_trigger = False
-        timer_ctx = win_input.high_resolution_timer(1) if smooth_mouse else nullcontext()
+        has_image_steps = any(s.get("type") in ("click_image", "wait_image") for s in steps)
+        template_cache: dict[str, Any] = {}
+        timer_ctx = win_input.high_resolution_timer(1) if (smooth_mouse or has_image_steps) else nullcontext()
         try:
             with timer_ctx:
                 while not self._stop_event.is_set() and not stopped_by_trigger and (infinite or cycle < loops):
                     cycle += 1
                     cycle_label = f"∞ (#{cycle})" if infinite else f"{cycle}/{loops}"
                     self._emit_status(f"Воспроизведение макроса: цикл {cycle_label}")
-                    screen_metrics = win_input.get_virtual_screen_metrics() if smooth_mouse else None
+                    screen_metrics = (
+                        win_input.get_virtual_screen_metrics()
+                        if (smooth_mouse or has_image_steps)
+                        else None
+                    )
 
                     for idx, step in enumerate(steps):
                         if self._stop_event.is_set():
@@ -476,8 +617,22 @@ class MacroPlayer:
                         if not self._wait_if_roblox_inactive(require_roblox):
                             break
 
-                        if step.get("type") == "wait_pixel":
+                        stype = step.get("type")
+                        if stype == "wait_pixel":
                             step_ok, should_stop = self._execute_wait_pixel(step, require_roblox)
+                            if should_stop:
+                                stopped_by_trigger = True
+                                if self.on_step is not None:
+                                    self.on_step(idx, cycle)
+                                break
+                        elif stype in ("click_image", "wait_image"):
+                            step_ok, should_stop = self._execute_image_step(
+                                step,
+                                require_roblox,
+                                speed,
+                                screen_metrics,
+                                template_cache,
+                            )
                             if should_stop:
                                 stopped_by_trigger = True
                                 if self.on_step is not None:

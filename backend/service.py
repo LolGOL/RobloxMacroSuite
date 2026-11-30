@@ -91,6 +91,8 @@ STEP_TYPE_LABELS: dict[str, str] = {
     "mouse_scroll": "Прокрутка",
     "wait": "Пауза",
     "wait_pixel": "Пиксель",
+    "click_image": "Клик (карт.)",
+    "wait_image": "Ждать карт.",
 }
 
 
@@ -181,12 +183,26 @@ def format_step_params(step: dict[str, Any]) -> str:
             else f"{step.get('x', 0)},{step.get('y', 0)}"
         )
         return f"({coords}) RGB({rgb[0]},{rgb[1]},{rgb[2]}) {cond}±{tol} [{tout:g}{unit}]"
+    if stype in ("click_image", "wait_image"):
+        raw_size = step.get("template_size") or [0, 0]
+        w = int(raw_size[0]) if len(raw_size) >= 1 else 0
+        h = int(raw_size[1]) if len(raw_size) >= 2 else 0
+        thr_pct = int(round(float(step.get("threshold", 0.85)) * 100.0))
+        tout = float(step.get("timeout_sec", 10.0))
+        return f"Image {w}×{h} (≥{thr_pct}%, {tout:g}s)"
     return str(step)
 
 
 def format_step_tooltip(step: dict[str, Any]) -> str:
     """Return descriptive tooltip showing coordinate mode and fallback/screen coordinates."""
     stype = step.get("type", "")
+    if stype in ("click_image", "wait_image"):
+        raw_size = step.get("template_size") or [0, 0]
+        w = int(raw_size[0]) if len(raw_size) >= 1 else 0
+        h = int(raw_size[1]) if len(raw_size) >= 2 else 0
+        thr_pct = int(round(float(step.get("threshold", 0.85)) * 100.0))
+        tout = float(step.get("timeout_sec", 10.0))
+        return tr("step.image_tip", w=w, h=h, thr=thr_pct, timeout=tout)
     if stype not in ("mouse_move", "mouse_down", "mouse_up", "mouse_scroll", "wait_pixel"):
         return ""
     if roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL:

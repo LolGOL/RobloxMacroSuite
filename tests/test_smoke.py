@@ -48,10 +48,12 @@ class SmokeTests(unittest.TestCase):
         import core.recorder
         import core.roblox_detector
         import core.roblox_uri
+        import core.vision
         import core.win_input
         import main
         import ui
         import ui.app
+        import ui.snipper
         import ui.tabs.afk_tab
         import ui.tabs.macro_tab
         import ui.tabs.settings_tab
@@ -1588,6 +1590,291 @@ class SmokeTests(unittest.TestCase):
 
                 win.quit_application()
                 app.processEvents()
+
+    def test_vision_template_matching_accuracy_and_rejection(self) -> None:
+        import numpy as np
+        from PySide6.QtGui import QImage
+        from core import vision
+
+        rng = np.random.default_rng(123)
+        frame = rng.integers(10, 230, (240, 320, 3), dtype=np.uint8)
+        # Paint a distinct textured 32x24 template at (x=137, y=91)
+        tx, ty, tw, th = 137, 91, 32, 24
+        yy, xx = np.mgrid[0:th, 0:tw]
+        tmpl = np.stack(
+            [
+                ((xx * 7 + yy * 3) % 256).astype(np.uint8),
+                ((xx * 2 + yy * 9) % 256).astype(np.uint8),
+                (((xx ^ yy) * 11) % 256).astype(np.uint8),
+            ],
+            axis=2,
+        )
+        frame[ty : ty + th, tx : tx + tw] = tmpl
+
+        # Exact match with screen offset (200, 100)
+        res = vision.find_template_in_frame(frame, tmpl, offset_x=200, offset_y=100, threshold=0.85)
+        self.assertIsNotNone(res)
+        assert res is not None
+        cx, cy, conf = res
+        self.assertEqual((cx, cy), (200 + tx + tw // 2, 100 + ty + th // 2))
+        self.assertGreaterEqual(conf, 0.99)
+
+        # Rejection of an unrelated template at high threshold
+        unrelated = np.zeros((th, tw, 3), dtype=np.uint8)
+        unrelated[:, : tw // 2, 0] = 255
+        unrelated[:, tw // 2 :, 2] = 255
+        self.assertIsNone(vision.find_template_in_frame(frame, unrelated, threshold=0.85))
+
+        # Base64 <-> QImage <-> NumPy roundtrip
+        b64 = vision.rgb_array_to_base64(tmpl)
+        decoded_arr = vision.base64_to_rgb_array(b64)
+        self.assertTrue(np.array_equal(tmpl, decoded_arr))
+
+        # Oversized template clamping <= 300x300
+        big_img = QImage(360, 240, QImage.Format.Format_RGB888)
+        big_img.fill(0x224466)
+        scaled_img, was_scaled = vision.clamp_qimage_size(big_img, max_size=vision.MAX_TEMPLATE_SIZE)
+        self.assertTrue(was_scaled)
+        self.assertLessEqual(scaled_img.width(), 300)
+        self.assertLessEqual(scaled_img.height(), 300)
+        self.assertEqual((scaled_img.width(), scaled_img.height()), (300, 200))
+
+        # get_search_region prefers Roblox client rect, else primary monitor
+        with mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(50, 60, 850, 660)):
+            self.assertEqual(vision.get_search_region(), (50, 60, 850, 660))
+
+        fake_sct = mock.MagicMock()
+        fake_sct.monitors = [
+            {"left": 0, "top": 0, "width": 3840, "height": 1080},
+            {"left": 0, "top": 0, "width": 1920, "height": 1080},
+        ]
+        with (
+            mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=None),
+            mock.patch("core.pixel_trigger._get_sct", return_value=fake_sct),
+        ):
+            self.assertEqual(vision.get_search_region(), (0, 0, 1920, 1080))
+
+    def test_snipper_overlay_constraints_and_manual_step_image_ui(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QPoint, QRect, Qt
+        from PySide6.QtGui import QImage, QKeyEvent
+        from PySide6.QtWidgets import QApplication, QWidget
+        from backend.service import format_step_params
+        from ui.snipper import RegionSnipperOverlay
+        from ui.widgets import ManualStepOverlay
+
+        _app = QApplication.instance() or QApplication([])
+        snipper = RegionSnipperOverlay()
+        captured: list[QImage] = []
+        scaled_events: list[tuple[int, int, int, int]] = []
+        cancelled_calls: list[bool] = []
+        snipper.regionCaptured.connect(captured.append)
+        snipper.regionScaled.connect(lambda ow, oh, nw, nh: scaled_events.append((ow, oh, nw, nh)))
+        snipper.cancelled.connect(lambda: cancelled_calls.append(True))
+
+        frozen = QImage(800, 600, QImage.Format.Format_RGB888)
+        frozen.fill(0x181A1F)
+        snipper.start_snipping(frozen_image=frozen)
+        snipper.resize(800, 600)
+
+        # 1. Micro-selection < 8x8 px is blocked
+        snipper._finalize_selection(QRect(10, 10, 5, 5))
+        self.assertEqual(len(captured), 0)
+        self.assertTrue(snipper._warning_text)
+
+        # 2. Valid 32x24 selection emits exact crop
+        snipper._finalize_selection(QRect(40, 50, 32, 24))
+        self.assertEqual(len(captured), 1)
+        self.assertEqual((captured[0].width(), captured[0].height()), (32, 24))
+        self.assertFalse(snipper.isVisible())
+
+        # 3. Oversized 360x180 selection scales down <= 300x300 and emits regionScaled
+        snipper.start_snipping(frozen_image=frozen)
+        snipper.resize(800, 600)
+        snipper._finalize_selection(QRect(10, 10, 360, 180))
+        self.assertEqual(len(captured), 2)
+        self.assertEqual((captured[1].width(), captured[1].height()), (300, 150))
+        self.assertEqual(scaled_events, [(360, 180, 300, 150)])
+
+        # 4. Esc cancels snipper
+        snipper.start_snipping(frozen_image=frozen)
+        snipper.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
+        self.assertEqual(len(cancelled_calls), 1)
+        self.assertFalse(snipper.isVisible())
+
+        # 5. ManualStepOverlay add & edit flow for click_image / wait_image
+        host = QWidget()
+        host.resize(400, 560)
+        overlay = ManualStepOverlay(host)
+        submitted: list[list[dict[str, object]]] = []
+
+        overlay.open_image_dialog(lambda st: submitted.append(st), kind="click_image", start_snipper=False)
+        # Empty template cannot be submitted
+        overlay._accept()
+        self.assertEqual(len(submitted), 0)
+        self.assertFalse(overlay.isHidden())
+
+        sample_crop = QImage(32, 24, QImage.Format.Format_RGB888)
+        sample_crop.fill(0x10B981)
+        overlay._on_region_captured(sample_crop)
+        overlay._img_thr_spin.setValue(90)
+        overlay._img_timeout_spin.setValue(15.0)
+        overlay._accept()
+
+        self.assertEqual(len(submitted), 1)
+        img_step = submitted[0][0]
+        self.assertEqual(img_step["type"], "click_image")
+        self.assertEqual(img_step["template_size"], [32, 24])
+        self.assertEqual(img_step["threshold"], 0.9)
+        self.assertEqual(img_step["timeout_sec"], 15.0)
+        self.assertTrue(str(img_step["template_b64"]))
+        self.assertEqual(format_step_params(img_step), "Image 32×24 (≥90%, 15s)")
+
+        # Edit wait_image step
+        submitted.clear()
+        wait_step = dict(img_step)
+        wait_step["type"] = "wait_image"
+        overlay.open_edit_dialog(wait_step, lambda st: submitted.append(st))
+        overlay._img_thr_spin.setValue(80)
+        overlay._img_timeout_spin.setValue(25.0)
+        overlay._accept()
+        self.assertEqual(submitted[0][0]["type"], "wait_image")
+        self.assertEqual(submitted[0][0]["threshold"], 0.8)
+        self.assertEqual(submitted[0][0]["timeout_sec"], 25.0)
+        overlay.close_overlay()
+        host.close()
+
+    def test_image_steps_profile_persistence_and_player_execution(self) -> None:
+        import numpy as np
+        from core import vision
+        from core.player import MacroPlayer
+        from core.profile_manager import ProfileManager
+
+        # Build synthetic template and frame
+        yy, xx = np.mgrid[0:24, 0:32]
+        tmpl = np.stack(
+            [
+                ((xx * 8 + yy * 4) % 256).astype(np.uint8),
+                ((xx * 3 + yy * 7) % 256).astype(np.uint8),
+                ((xx * 5 + yy * 11) % 256).astype(np.uint8),
+            ],
+            axis=2,
+        )
+        b64 = vision.rgb_array_to_base64(tmpl)
+        blank_frame = np.zeros((160, 200, 3), dtype=np.uint8)
+        matched_frame = blank_frame.copy()
+        matched_frame[50:74, 80:112] = tmpl  # top-left (80, 50) -> local center (96, 62)
+
+        # 1. ProfileManager save & load roundtrip with template_b64
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            pm = ProfileManager(Path(tmp_dir) / "profiles")
+            steps_to_save = [
+                {
+                    "type": "wait_image",
+                    "template_b64": b64,
+                    "template_size": [32, 24],
+                    "threshold": 0.85,
+                    "timeout_sec": 2.0,
+                    "delay": 0.0,
+                },
+                {
+                    "type": "click_image",
+                    "template_b64": b64,
+                    "template_size": [32, 24],
+                    "threshold": 0.85,
+                    "timeout_sec": 1.0,
+                    "delay": 0.0,
+                },
+            ]
+            pm.save_profile("img_prof", steps_to_save, {"loops": 1})
+            loaded = pm.load_profile("img_prof")
+            self.assertEqual(loaded["steps"], steps_to_save)
+
+        # 2. MacroPlayer wait_image (appears on 3rd poll) -> click_image (Bezier move + LMB click)
+        events: list[tuple[str, object]] = []
+        poll_frames = [
+            (blank_frame, (100, 200, 300, 360)),
+            (blank_frame, (100, 200, 300, 360)),
+            (matched_frame, (100, 200, 300, 360)),
+            (matched_frame, (100, 200, 300, 360)),
+        ]
+
+        def next_frame(_rect: object = None) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+            return poll_frames.pop(0) if poll_frames else (matched_frame, (100, 200, 300, 360))
+
+        player = MacroPlayer()
+        with (
+            mock.patch("core.vision.capture_region_rgb", side_effect=next_frame),
+            mock.patch("core.win_input.get_cursor_pos", return_value=(0, 0)),
+            mock.patch(
+                "core.win_input.move_mouse_bezier",
+                side_effect=lambda x, y, _dur, **_kw: events.append(("bezier", (x, y))) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_down",
+                side_effect=lambda btn="left": events.append(("down", btn)) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_up",
+                side_effect=lambda btn="left": events.append(("up", btn)) or True,
+            ),
+        ):
+            self.assertTrue(
+                player.start(
+                    steps=steps_to_save,
+                    loops=1,
+                    randomize_timing=False,
+                    require_roblox=False,
+                )
+            )
+            if player._thread is not None:
+                player._thread.join(timeout=4.0)
+
+        # Screen offset (100, 200) + local (80, 50) + half (16, 12) = (196, 262)
+        self.assertEqual(events, [("bezier", (196, 262)), ("down", "left"), ("up", "left")])
+
+        # 3. click_image timeout logs warning and gracefully proceeds to next step without crash
+        after_timeout: list[str] = []
+        statuses: list[str] = []
+        player2 = MacroPlayer(on_status=statuses.append)
+        timeout_steps = [
+            {
+                "type": "click_image",
+                "template_b64": b64,
+                "template_size": [32, 24],
+                "threshold": 0.9,
+                "timeout_sec": 0.05,
+                "delay": 0.0,
+            },
+            {"type": "key_down", "key": "e", "scan_code": 0x12, "extended": False, "delay": 0.0},
+        ]
+        with (
+            mock.patch("core.vision.capture_region_rgb", return_value=(blank_frame, (0, 0, 200, 160))),
+            mock.patch("core.win_input.move_mouse_bezier") as bezier_mock,
+            mock.patch("core.win_input.key_down", side_effect=lambda **_kw: after_timeout.append("e") or True),
+        ):
+            self.assertTrue(player2.start(steps=timeout_steps, loops=1, randomize_timing=False, require_roblox=False))
+            if player2._thread is not None:
+                player2._thread.join(timeout=3.0)
+        bezier_mock.assert_not_called()
+        self.assertEqual(after_timeout, ["e"])
+
+        # 4. wait_image supports instant stop via stop()
+        player3 = MacroPlayer()
+        long_wait = [
+            {
+                "type": "wait_image",
+                "template_b64": b64,
+                "template_size": [32, 24],
+                "threshold": 0.85,
+                "timeout_sec": 60.0,
+                "delay": 0.0,
+            }
+        ]
+        with mock.patch("core.vision.capture_region_rgb", return_value=(blank_frame, (0, 0, 200, 160))):
+            self.assertTrue(player3.start(steps=long_wait, loops=1, randomize_timing=False, require_roblox=False))
+            player3.stop(wait=True, timeout=1.5)
+            self.assertFalse(player3.is_playing)
 
 
 if __name__ == "__main__":
