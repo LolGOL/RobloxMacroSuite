@@ -172,23 +172,23 @@ class MacroTab(QWidget):
         opts_lay.addLayout(line1)
 
         line2 = QHBoxLayout()
-        line2.setSpacing(6)
+        line2.setSpacing(4)
 
-        self.randomize_switch = AnimatedToggleSwitch(opts_sec, checked=True, width=32, height=17)
+        self.randomize_switch = AnimatedToggleSwitch(opts_sec, checked=True, width=30, height=17)
         self.randomize_switch.setToolTip("Случайный разброс задержек ±15% (анти-детект)")
         self.randomize_switch.toggled.connect(self._on_options_edited)
         line2.addWidget(self.randomize_switch)
         line2.addWidget(self._muted_lbl("±15%", opts_sec))
 
-        line2.addSpacing(4)
-        self.record_move_switch = AnimatedToggleSwitch(opts_sec, checked=True, width=32, height=17)
+        line2.addSpacing(3)
+        self.record_move_switch = AnimatedToggleSwitch(opts_sec, checked=True, width=30, height=17)
         self.record_move_switch.setToolTip("Записывать движения курсора мыши")
         self.record_move_switch.toggled.connect(self._on_options_edited)
         line2.addWidget(self.record_move_switch)
         line2.addWidget(self._muted_lbl("Мышь", opts_sec))
 
-        line2.addSpacing(4)
-        self.relative_mouse_switch = AnimatedToggleSwitch(opts_sec, checked=False, width=32, height=17)
+        line2.addSpacing(3)
+        self.relative_mouse_switch = AnimatedToggleSwitch(opts_sec, checked=False, width=30, height=17)
         self.relative_mouse_switch.setToolTip("Относительное смещение мыши (для 3D-камеры в Roblox)")
         self.relative_mouse_switch.toggled.connect(self._on_options_edited)
         line2.addWidget(self.relative_mouse_switch)
@@ -196,10 +196,17 @@ class MacroTab(QWidget):
         rel_lbl.setToolTip("Относительное смещение мыши (для 3D-камеры в Roblox)")
         line2.addWidget(rel_lbl)
 
+        line2.addSpacing(3)
+        smooth_tip = "Плавное движение курсора по кубической кривой Безье при воспроизведении"
+        self.smooth_mouse_switch = AnimatedToggleSwitch(opts_sec, checked=False, width=30, height=17)
+        self.smooth_mouse_switch.setToolTip(smooth_tip)
+        self.smooth_mouse_switch.toggled.connect(self._on_options_edited)
+        line2.addWidget(self.smooth_mouse_switch)
+        smooth_lbl = self._muted_lbl("Плавн. мышь", opts_sec)
+        smooth_lbl.setToolTip(smooth_tip)
+        line2.addWidget(smooth_lbl)
+
         line2.addStretch(1)
-        self.steps_badge = QLabel("0 ШАГ.", opts_sec)
-        self.steps_badge.setObjectName("valueBadge")
-        line2.addWidget(self.steps_badge)
         opts_lay.addLayout(line2)
 
         root.addWidget(opts_sec)
@@ -242,7 +249,7 @@ class MacroTab(QWidget):
         table_lay.addWidget(self.steps_table, 1)
 
         edit_row = QHBoxLayout()
-        edit_row.setSpacing(4)
+        edit_row.setSpacing(3)
         edit_row.addWidget(self._muted_lbl("Зад.:", table_sec))
 
         self.delay_spin = QDoubleSpinBox(table_sec)
@@ -250,7 +257,7 @@ class MacroTab(QWidget):
         self.delay_spin.setDecimals(4)
         self.delay_spin.setSingleStep(0.05)
         self.delay_spin.setValue(0.05)
-        self.delay_spin.setFixedWidth(72)
+        self.delay_spin.setFixedWidth(56)
         self.delay_spin.setToolTip("Новая задержка (в секундах) для выбранных шагов")
         self.delay_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self.delay_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -266,14 +273,14 @@ class MacroTab(QWidget):
         self.btn_move_up = QPushButton("↑", table_sec)
         self.btn_move_up.setToolTip("Переместить выбранные шаги вверх (Alt+↑)")
         self.btn_move_up.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_move_up.setFixedSize(26, 25)
+        self.btn_move_up.setFixedSize(24, 25)
         self.btn_move_up.clicked.connect(lambda: self._move_selected_step(-1))
         edit_row.addWidget(self.btn_move_up)
 
         self.btn_move_down = QPushButton("↓", table_sec)
         self.btn_move_down.setToolTip("Переместить выбранные шаги вниз (Alt+↓)")
         self.btn_move_down.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_move_down.setFixedSize(26, 25)
+        self.btn_move_down.setFixedSize(24, 25)
         self.btn_move_down.clicked.connect(lambda: self._move_selected_step(1))
         edit_row.addWidget(self.btn_move_down)
 
@@ -285,6 +292,9 @@ class MacroTab(QWidget):
         edit_row.addWidget(self.btn_insert_step)
 
         edit_row.addStretch(1)
+        self.steps_badge = QLabel("0 ШАГ.", table_sec)
+        self.steps_badge.setObjectName("valueBadge")
+        edit_row.addWidget(self.steps_badge)
         table_lay.addLayout(edit_row)
 
         tools_row = QHBoxLayout()
@@ -389,6 +399,7 @@ class MacroTab(QWidget):
             self.randomize_switch.setChecked(bool(ms.get("randomize_timing", True)))
             self.record_move_switch.setChecked(bool(ms.get("record_mouse_move", True)))
             self.relative_mouse_switch.setChecked(bool(ms.get("relative_mouse_mode", False)))
+            self.smooth_mouse_switch.setChecked(bool(ms.get("smooth_mouse", False)))
 
             rec_badge = format_hotkey_badge(self.service.hotkeys.get("record", "f6"))
             play_badge = format_hotkey_badge(self.service.hotkeys.get("play", "f7"))
@@ -589,6 +600,7 @@ class MacroTab(QWidget):
             randomize_timing=self.randomize_switch.isChecked(),
             record_mouse_move=self.record_move_switch.isChecked(),
             relative_mouse_mode=self.relative_mouse_switch.isChecked(),
+            smooth_mouse=self.smooth_mouse_switch.isChecked(),
         )
 
     def _append_row(self, idx: int, step: dict[str, Any]) -> None:

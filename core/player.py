@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import logging
+import math
 import random
 import threading
 import time
 from typing import Any, Callable
 
 from core import pixel_trigger, win_input
+from core.mouse_bezier import allocate_move_budget
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +59,7 @@ class MacroPlayer:
         speed: float = 1.0,
         randomize_timing: bool = True,
         require_roblox: bool | Callable[[], bool] = True,
+        smooth_mouse: bool = False,
     ) -> bool:
         if not steps:
             self._emit_status("Список шагов пуст.")
@@ -75,6 +79,7 @@ class MacroPlayer:
                     max(0.1, float(speed)),
                     bool(randomize_timing),
                     require_roblox,
+                    bool(smooth_mouse),
                 ),
                 daemon=True,
                 name="MacroPlayerThread",
@@ -237,6 +242,75 @@ class MacroPlayer:
 
         return False, True
 
+    @staticmethod
+    def _plan_smooth_move(step: dict[str, Any], base_delay: float, speed: float) -> tuple[float, float]:
+        """Compute (pre_sleep, move_duration) for smooth Bezier mouse transitions."""
+        stype = step.get("type")
+        if stype == "mouse_move" or (
+            stype in ("mouse_down", "mouse_up", "mouse_scroll")
+            and step.get("x") is not None
+            and step.get("y") is not None
+        ):
+            sx, sy = win_input.get_cursor_pos()
+            dist = math.hypot(int(step.get("x", 0)) - sx, int(step.get("y", 0)) - sy)
+            return allocate_move_budget(base_delay, dist, speed=speed)
+        if stype == "mouse_move_rel":
+            dist = math.hypot(int(step.get("dx", 0)), int(step.get("dy", 0)))
+            return allocate_move_budget(base_delay, dist, speed=speed)
+        return base_delay, 0.0
+
+    def _execute_smooth_step(
+        self,
+        step: dict[str, Any],
+        move_duration: float,
+        require_roblox: bool | Callable[[], bool],
+        screen_metrics: win_input.VirtualScreenMetrics | None,
+    ) -> bool:
+        """Execute a mouse step using cubic Bezier curve interpolation."""
+        stype = step.get("type")
+        check_hwnd = win_input.get_foreground_hwnd() if self._should_require_roblox(require_roblox) else None
+        on_focus_lost = (lambda: self._wait_if_roblox_inactive(require_roblox)) if check_hwnd else None
+
+        if stype == "mouse_move":
+            return win_input.move_mouse_bezier(
+                int(step.get("x", 0)),
+                int(step.get("y", 0)),
+                move_duration,
+                stop_event=self._stop_event,
+                screen_metrics=screen_metrics,
+                check_hwnd=check_hwnd,
+                on_focus_lost=on_focus_lost,
+            )
+
+        if stype == "mouse_move_rel":
+            return win_input.move_mouse_relative_bezier(
+                int(step.get("dx", 0)),
+                int(step.get("dy", 0)),
+                move_duration,
+                stop_event=self._stop_event,
+                check_hwnd=check_hwnd,
+                on_focus_lost=on_focus_lost,
+            )
+
+        if stype in ("mouse_down", "mouse_up", "mouse_scroll"):
+            moved = win_input.move_mouse_bezier(
+                int(step["x"]),
+                int(step["y"]),
+                move_duration,
+                stop_event=self._stop_event,
+                screen_metrics=screen_metrics,
+                check_hwnd=check_hwnd,
+                on_focus_lost=on_focus_lost,
+            )
+            if not moved or self._stop_event.is_set():
+                return False
+            step_at_cursor = dict(step)
+            step_at_cursor["x"] = None
+            step_at_cursor["y"] = None
+            return self._execute_step(step_at_cursor)
+
+        return self._execute_step(step)
+
     def _run(
         self,
         steps: list[dict[str, Any]],
@@ -245,46 +319,57 @@ class MacroPlayer:
         speed: float,
         randomize_timing: bool,
         require_roblox: bool | Callable[[], bool],
+        smooth_mouse: bool = False,
     ) -> None:
         cycle = 0
         stopped_by_trigger = False
+        timer_ctx = win_input.high_resolution_timer(1) if smooth_mouse else nullcontext()
         try:
-            while not self._stop_event.is_set() and not stopped_by_trigger and (infinite or cycle < loops):
-                cycle += 1
-                cycle_label = f"∞ (#{cycle})" if infinite else f"{cycle}/{loops}"
-                self._emit_status(f"Воспроизведение макроса: цикл {cycle_label}")
+            with timer_ctx:
+                while not self._stop_event.is_set() and not stopped_by_trigger and (infinite or cycle < loops):
+                    cycle += 1
+                    cycle_label = f"∞ (#{cycle})" if infinite else f"{cycle}/{loops}"
+                    self._emit_status(f"Воспроизведение макроса: цикл {cycle_label}")
+                    screen_metrics = win_input.get_virtual_screen_metrics() if smooth_mouse else None
 
-                for idx, step in enumerate(steps):
-                    if self._stop_event.is_set():
-                        break
-
-                    base_delay = float(step.get("delay", 0.0)) / speed
-                    if randomize_timing and base_delay > 0:
-                        base_delay *= random.uniform(0.85, 1.15)
-
-                    if not self._sleep_interruptible(base_delay, require_roblox):
-                        break
-                    if not self._wait_if_roblox_inactive(require_roblox):
-                        break
-
-                    if step.get("type") == "wait_pixel":
-                        step_ok, should_stop = self._execute_wait_pixel(step, require_roblox)
-                        if should_stop:
-                            stopped_by_trigger = True
-                            if self.on_step is not None:
-                                self.on_step(idx, cycle)
+                    for idx, step in enumerate(steps):
+                        if self._stop_event.is_set():
                             break
-                    else:
-                        step_ok = self._execute_step(step)
-                    if not step_ok and win_input.consume_input_blocked():
-                        self._emit_status(UIPI_BLOCKED_MESSAGE)
-                        if self.on_uipi_blocked is not None:
-                            self.on_uipi_blocked()
-                    elif step_ok and self.on_input_success is not None:
-                        if self._should_require_roblox(require_roblox) or win_input.is_roblox_active():
-                            self.on_input_success()
-                    if self.on_step is not None:
-                        self.on_step(idx, cycle)
+
+                        base_delay = float(step.get("delay", 0.0)) / speed
+                        if randomize_timing and base_delay > 0:
+                            base_delay *= random.uniform(0.85, 1.15)
+
+                        if smooth_mouse:
+                            pre_sleep, move_duration = self._plan_smooth_move(step, base_delay, speed)
+                        else:
+                            pre_sleep, move_duration = base_delay, 0.0
+
+                        if not self._sleep_interruptible(pre_sleep, require_roblox):
+                            break
+                        if not self._wait_if_roblox_inactive(require_roblox):
+                            break
+
+                        if step.get("type") == "wait_pixel":
+                            step_ok, should_stop = self._execute_wait_pixel(step, require_roblox)
+                            if should_stop:
+                                stopped_by_trigger = True
+                                if self.on_step is not None:
+                                    self.on_step(idx, cycle)
+                                break
+                        elif move_duration > 0.0:
+                            step_ok = self._execute_smooth_step(step, move_duration, require_roblox, screen_metrics)
+                        else:
+                            step_ok = self._execute_step(step)
+                        if not step_ok and win_input.consume_input_blocked():
+                            self._emit_status(UIPI_BLOCKED_MESSAGE)
+                            if self.on_uipi_blocked is not None:
+                                self.on_uipi_blocked()
+                        elif step_ok and self.on_input_success is not None:
+                            if self._should_require_roblox(require_roblox) or win_input.is_roblox_active():
+                                self.on_input_success()
+                        if self.on_step is not None:
+                            self.on_step(idx, cycle)
         finally:
             self._release_all_inputs()
             pixel_trigger.close_thread_sct()

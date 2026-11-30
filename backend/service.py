@@ -177,6 +177,7 @@ class MacroSuiteService:
             "randomize_timing": True,
             "record_mouse_move": True,
             "relative_mouse_mode": False,
+            "smooth_mouse": False,
         }
         self._state_lock = threading.RLock()
         self._is_dirty: bool = False
@@ -450,6 +451,7 @@ class MacroSuiteService:
             self.macro_settings["record_mouse_move"] = bool(settings["record_mouse_move"])
         if "relative_mouse_mode" in settings:
             self.macro_settings["relative_mouse_mode"] = bool(settings["relative_mouse_mode"])
+        self.macro_settings["smooth_mouse"] = bool(settings.get("smooth_mouse", False))
 
         self._is_dirty = False
         self._state_revision += 1
@@ -567,6 +569,7 @@ class MacroSuiteService:
             "randomize_timing": bool(self.macro_settings.get("randomize_timing", True)),
             "record_mouse_move": bool(self.macro_settings.get("record_mouse_move", True)),
             "relative_mouse_mode": bool(self.macro_settings.get("relative_mouse_mode", False)),
+            "smooth_mouse": bool(self.macro_settings.get("smooth_mouse", False)),
         }
 
     def update_macro_settings(
@@ -578,6 +581,7 @@ class MacroSuiteService:
         randomize_timing: bool | None = None,
         record_mouse_move: bool | None = None,
         relative_mouse_mode: bool | None = None,
+        smooth_mouse: bool | None = None,
     ) -> None:
         changed = False
         if loops is not None:
@@ -609,6 +613,11 @@ class MacroSuiteService:
             val_b = bool(relative_mouse_mode)
             if self.macro_settings.get("relative_mouse_mode") != val_b:
                 self.macro_settings["relative_mouse_mode"] = val_b
+                changed = True
+        if smooth_mouse is not None:
+            val_b = bool(smooth_mouse)
+            if self.macro_settings.get("smooth_mouse") != val_b:
+                self.macro_settings["smooth_mouse"] = val_b
                 changed = True
         if changed:
             self._is_dirty = True
@@ -832,6 +841,7 @@ class MacroSuiteService:
             speed=float(self.macro_settings.get("speed", 1.0)),
             randomize_timing=bool(self.macro_settings.get("randomize_timing", True)),
             require_roblox=lambda: bool(self.afk_config.get("only_roblox", True)),
+            smooth_mouse=bool(self.macro_settings.get("smooth_mouse", False)),
         )
         if started:
             self._emit_status("Воспроизведение макроса запущено...")

@@ -51,6 +51,13 @@ class ProfileManager:
         tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp_path, path)
 
+    @staticmethod
+    def _sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
+        settings = dict(raw or {})
+        if "smooth_mouse" in settings:
+            settings["smooth_mouse"] = bool(settings["smooth_mouse"])
+        return settings
+
     def save_profile(
         self,
         name: str,
@@ -62,7 +69,7 @@ class ProfileManager:
         payload = {
             "name": safe,
             "version": 1,
-            "settings": settings or {},
+            "settings": self._sanitize_settings(settings),
             "steps": list(steps),
         }
         self._atomic_write_json(path, payload)
@@ -85,7 +92,7 @@ class ProfileManager:
         return {
             "name": str(raw.get("name") or self.sanitize_name(name)),
             "version": int(raw.get("version", 1)),
-            "settings": dict(raw.get("settings") or {}),
+            "settings": self._sanitize_settings(raw.get("settings")),
             "steps": list(raw.get("steps") or []),
         }
 

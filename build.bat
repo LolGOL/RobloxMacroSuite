@@ -15,7 +15,7 @@ if errorlevel 1 (
 )
 
 echo [2/3] Building standalone onefile windowed EXE via PyInstaller...
-".venv\Scripts\pyinstaller.exe" --noconfirm --clean RobloxMacroSuite.spec
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean RobloxMacroSuite.spec
 if errorlevel 1 (
     echo [ERROR] PyInstaller build failed.
     exit /b 1

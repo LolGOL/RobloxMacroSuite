@@ -22,6 +22,7 @@ hidden_imports = sorted(
             "winreg",
             "core",
             "core.paths",
+            "core.mouse_bezier",
             "core.win_input",
             "core.roblox_detector",
             "core.pixel_trigger",

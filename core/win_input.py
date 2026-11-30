@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
+from dataclasses import dataclass
 import os
 import threading
 import time
-from typing import Any, Callable, Tuple
+from typing import Any, Callable, Iterator, Tuple
+
+from core.mouse_bezier import CubicBezierCurve, ResidualAccumulator, create_bezier_curve
 
 # Pointer-sized unsigned integer for dwExtraInfo (8 bytes on x64, 4 bytes on x86)
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
@@ -137,6 +141,15 @@ kernel32.QueryFullProcessImageNameW.argtypes = (
 kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
 kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
 kernel32.CloseHandle.restype = wintypes.BOOL
+
+try:
+    winmm = ctypes.windll.winmm
+    winmm.timeBeginPeriod.argtypes = (wintypes.UINT,)
+    winmm.timeBeginPeriod.restype = wintypes.UINT
+    winmm.timeEndPeriod.argtypes = (wintypes.UINT,)
+    winmm.timeEndPeriod.restype = wintypes.UINT
+except Exception:
+    winmm = None
 
 # Hardware Set-1 scan codes (compatible with DirectInput / Roblox)
 SCAN_CODES: dict[str, int] = {
@@ -295,25 +308,29 @@ def consume_input_blocked() -> bool:
     return blocked
 
 
+def _record_uipi_status(sent: int) -> None:
+    cb: Callable[[], None] | None = None
+    if sent == 0:
+        _thread_uipi_state.blocked = True
+        with _uipi_lock:
+            cb = _input_blocked_callback
+    else:
+        _thread_uipi_state.blocked = False
+    if cb is not None:
+        try:
+            cb()
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).debug("UIPI callback failed: %s", exc)
+
+
 def _send_input(*inputs: INPUT, track_uipi: bool = True) -> int:
     if not inputs:
         return 0
     arr = (INPUT * len(inputs))(*inputs)
     sent = int(user32.SendInput(len(inputs), arr, ctypes.sizeof(INPUT)))
     if track_uipi:
-        cb: Callable[[], None] | None = None
-        if sent == 0:
-            _thread_uipi_state.blocked = True
-            with _uipi_lock:
-                cb = _input_blocked_callback
-        else:
-            _thread_uipi_state.blocked = False
-        if cb is not None:
-            try:
-                cb()
-            except Exception as exc:
-                import logging
-                logging.getLogger(__name__).debug("UIPI callback failed: %s", exc)
+        _record_uipi_status(sent)
     return sent
 
 
@@ -435,6 +452,328 @@ def move_mouse_relative(dx: int, dy: int) -> bool:
         ),
     )
     return _send_input(inp) == 1
+
+
+@dataclass(frozen=True, slots=True)
+class VirtualScreenMetrics:
+    """Cached virtual desktop bounds and SendInput absolute scaling factors."""
+
+    vx: int
+    vy: int
+    vw: int
+    vh: int
+    scale_x: float
+    scale_y: float
+
+    def to_absolute(self, x: float, y: float) -> Tuple[int, int]:
+        abs_x = int(round((x - self.vx) * self.scale_x))
+        abs_y = int(round((y - self.vy) * self.scale_y))
+        if abs_x < 0:
+            abs_x = 0
+        elif abs_x > 65535:
+            abs_x = 65535
+        if abs_y < 0:
+            abs_y = 0
+        elif abs_y > 65535:
+            abs_y = 65535
+        return abs_x, abs_y
+
+    def clamp_point(self, x: float, y: float) -> Tuple[float, float]:
+        cx = min(max(x, float(self.vx)), float(self.vx + self.vw - 1))
+        cy = min(max(y, float(self.vy)), float(self.vy + self.vh - 1))
+        return cx, cy
+
+
+def get_virtual_screen_metrics() -> VirtualScreenMetrics:
+    """Read virtual screen dimensions once and precompute SendInput scale factors."""
+    vx = int(user32.GetSystemMetrics(SM_XVIRTUALSCREEN))
+    vy = int(user32.GetSystemMetrics(SM_YVIRTUALSCREEN))
+    vw = max(2, int(user32.GetSystemMetrics(SM_CXVIRTUALSCREEN)))
+    vh = max(2, int(user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)))
+    return VirtualScreenMetrics(
+        vx=vx,
+        vy=vy,
+        vw=vw,
+        vh=vh,
+        scale_x=65535.0 / (vw - 1),
+        scale_y=65535.0 / (vh - 1),
+    )
+
+
+def get_foreground_hwnd() -> int:
+    """Return raw HWND of the current foreground window (zero process-lookup overhead)."""
+    return int(user32.GetForegroundWindow() or 0)
+
+
+@contextmanager
+def high_resolution_timer(period_ms: int = 1) -> Iterator[None]:
+    """Request Windows high-resolution timer (e.g. 1 ms) for the active playback scope."""
+    acquired = False
+    if winmm is not None:
+        try:
+            acquired = int(winmm.timeBeginPeriod(int(period_ms))) == 0
+        except Exception:
+            acquired = False
+    try:
+        yield
+    finally:
+        if acquired and winmm is not None:
+            try:
+                winmm.timeEndPeriod(int(period_ms))
+            except Exception:
+                pass
+
+
+def _hybrid_wait(
+    deadline: float,
+    stop_event: threading.Event | None,
+    spin_margin: float = 0.0018,
+) -> bool:
+    """Sleep coarsely via Event.wait/sleep and spin briefly for sub-ms precision."""
+    while True:
+        if stop_event is not None and stop_event.is_set():
+            return False
+        rem = deadline - time.perf_counter()
+        if rem <= 0.0:
+            return True
+        if rem > spin_margin:
+            sleep_sec = rem - spin_margin
+            if stop_event is not None:
+                if stop_event.wait(sleep_sec):
+                    return False
+            else:
+                time.sleep(sleep_sec)
+        else:
+            while time.perf_counter() < deadline:
+                if stop_event is not None and stop_event.is_set():
+                    return False
+            return True
+
+
+def _run_bezier_loop(
+    duration: float,
+    target_hz: float,
+    stop_event: threading.Event | None,
+    check_hwnd: int | None,
+    on_focus_lost: Callable[[], bool] | None,
+    build_curve: Callable[[], CubicBezierCurve],
+    emit_point: Callable[[float, float, bool], bool],
+) -> bool:
+    """Execute time-driven cubic Bezier interpolation with focus & stop guards."""
+    step_interval = 1.0 / max(30.0, float(target_hz))
+    rem_duration = max(0.0, float(duration))
+    curve = build_curve()
+    t_start = time.perf_counter()
+    next_tick = t_start + step_interval
+    active_hwnd = check_hwnd
+
+    while rem_duration > 0.0:
+        if stop_event is not None and stop_event.is_set():
+            return False
+
+        t_end = t_start + rem_duration
+        target_deadline = next_tick if next_tick < t_end else t_end
+        if not _hybrid_wait(target_deadline, stop_event):
+            return False
+
+        if active_hwnd:
+            fg = get_foreground_hwnd()
+            if fg != active_hwnd:
+                elapsed = max(0.0, time.perf_counter() - t_start)
+                if on_focus_lost is None or not on_focus_lost():
+                    return False
+                active_hwnd = get_foreground_hwnd()
+                rem_duration = max(0.0, rem_duration - elapsed)
+                if rem_duration <= 0.005:
+                    break
+                curve = build_curve()
+                t_start = time.perf_counter()
+                next_tick = t_start + step_interval
+                continue
+
+        now = time.perf_counter()
+        tau = (now - t_start) / rem_duration
+        if tau >= 1.0:
+            break
+
+        bx, by = curve.evaluate_eased(tau)
+        if not emit_point(bx, by, False):
+            return False
+
+        next_tick += step_interval
+        if next_tick < now:
+            next_tick = now + step_interval
+
+    if stop_event is not None and stop_event.is_set():
+        return False
+    return emit_point(curve.p3x, curve.p3y, True)
+
+
+def move_mouse_bezier(
+    x: int,
+    y: int,
+    duration: float,
+    *,
+    curvature: float = 0.18,
+    max_offset: float = 120.0,
+    target_hz: float = 120.0,
+    stop_event: threading.Event | None = None,
+    screen_metrics: VirtualScreenMetrics | None = None,
+    check_hwnd: int | None = None,
+    on_focus_lost: Callable[[], bool] | None = None,
+) -> bool:
+    """Smoothly move cursor to absolute (x, y) along a cubic Bezier curve."""
+    target_x = int(x)
+    target_y = int(y)
+    if duration <= 0.0:
+        return move_mouse(target_x, target_y)
+
+    start_x, start_y = get_cursor_pos()
+    if start_x == target_x and start_y == target_y:
+        return True
+
+    metrics = screen_metrics or get_virtual_screen_metrics()
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(
+            dx=0,
+            dy=0,
+            mouseData=0,
+            dwFlags=MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time=0,
+            dwExtraInfo=0,
+        ),
+    )
+    inp_ptr = ctypes.byref(inp)
+    inp_size = ctypes.sizeof(INPUT)
+
+    prev_ix = start_x
+    prev_iy = start_y
+    any_sent = False
+
+    def _build_curve() -> CubicBezierCurve:
+        cx, cy = get_cursor_pos()
+        return create_bezier_curve(
+            cx,
+            cy,
+            target_x,
+            target_y,
+            curvature=curvature,
+            max_offset=max_offset,
+        )
+
+    def _emit_point(bx: float, by: float, is_final: bool) -> bool:
+        nonlocal prev_ix, prev_iy, any_sent
+        if is_final:
+            ix, iy = target_x, target_y
+        else:
+            cx, cy = metrics.clamp_point(bx, by)
+            ix = int(round(cx))
+            iy = int(round(cy))
+            if ix == prev_ix and iy == prev_iy:
+                return True
+
+        if not is_final or ix != prev_ix or iy != prev_iy or not any_sent:
+            abs_x, abs_y = metrics.to_absolute(ix, iy)
+            inp.mi.dx = abs_x
+            inp.mi.dy = abs_y
+            sent = int(user32.SendInput(1, inp_ptr, inp_size))
+            if sent == 0:
+                _record_uipi_status(0)
+                return False
+            any_sent = True
+            prev_ix = ix
+            prev_iy = iy
+
+        if is_final and any_sent:
+            _thread_uipi_state.blocked = False
+        return True
+
+    return _run_bezier_loop(
+        duration=duration,
+        target_hz=target_hz,
+        stop_event=stop_event,
+        check_hwnd=check_hwnd,
+        on_focus_lost=on_focus_lost,
+        build_curve=_build_curve,
+        emit_point=_emit_point,
+    )
+
+
+def move_mouse_relative_bezier(
+    dx: int,
+    dy: int,
+    duration: float,
+    *,
+    curvature: float = 0.14,
+    max_offset: float = 80.0,
+    target_hz: float = 120.0,
+    stop_event: threading.Event | None = None,
+    check_hwnd: int | None = None,
+    on_focus_lost: Callable[[], bool] | None = None,
+) -> bool:
+    """Smoothly move cursor/camera by relative (dx, dy) along a cubic Bezier curve."""
+    total_dx = int(dx)
+    total_dy = int(dy)
+    if total_dx == 0 and total_dy == 0:
+        return True
+    if duration <= 0.0:
+        return move_mouse_relative(total_dx, total_dy)
+
+    inp = INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(
+            dx=0,
+            dy=0,
+            mouseData=0,
+            dwFlags=MOUSEEVENTF_MOVE,
+            time=0,
+            dwExtraInfo=0,
+        ),
+    )
+    inp_ptr = ctypes.byref(inp)
+    inp_size = ctypes.sizeof(INPUT)
+
+    acc = ResidualAccumulator(0.0, 0.0)
+    any_sent = False
+
+    def _build_curve() -> CubicBezierCurve:
+        return create_bezier_curve(
+            acc._prev_x,
+            acc._prev_y,
+            float(total_dx),
+            float(total_dy),
+            curvature=curvature,
+            max_offset=max_offset,
+        )
+
+    def _emit_point(bx: float, by: float, is_final: bool) -> bool:
+        nonlocal any_sent
+        tx = float(total_dx) if is_final else bx
+        ty = float(total_dy) if is_final else by
+        step_dx, step_dy = acc.step_to(tx, ty)
+        if step_dx != 0 or step_dy != 0:
+            inp.mi.dx = step_dx
+            inp.mi.dy = step_dy
+            sent = int(user32.SendInput(1, inp_ptr, inp_size))
+            if sent == 0:
+                _record_uipi_status(0)
+                return False
+            any_sent = True
+
+        if is_final and any_sent:
+            _thread_uipi_state.blocked = False
+        return True
+
+    return _run_bezier_loop(
+        duration=duration,
+        target_hz=target_hz,
+        stop_event=stop_event,
+        check_hwnd=check_hwnd,
+        on_focus_lost=on_focus_lost,
+        build_curve=_build_curve,
+        emit_point=_emit_point,
+    )
 
 
 def _mouse_button_flags(button: str, is_down: bool) -> Tuple[int, int]:

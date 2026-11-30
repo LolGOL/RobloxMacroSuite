@@ -39,6 +39,7 @@ class SmokeTests(unittest.TestCase):
         import core
         import core.autoclicker
         import core.config_manager
+        import core.mouse_bezier
         import core.paths
         import core.pixel_trigger
         import core.player
@@ -788,6 +789,133 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(moved, [1, 2])
             self.assertTrue(svc.update_step(0, {"type": "wait", "delay": 0.75}))
             self.assertEqual(svc.steps[0]["delay"], 0.75)
+
+    def test_mouse_bezier_math_residual_and_budget(self) -> None:
+        import random
+        from core.mouse_bezier import (
+            ResidualAccumulator,
+            allocate_move_budget,
+            create_bezier_curve,
+            minimum_jerk,
+        )
+
+        # 1. Minimum-jerk boundary, symmetry, monotonicity, and bell-shaped velocity
+        self.assertEqual(minimum_jerk(-0.2), 0.0)
+        self.assertEqual(minimum_jerk(0.0), 0.0)
+        self.assertAlmostEqual(minimum_jerk(0.5), 0.5, places=9)
+        self.assertEqual(minimum_jerk(1.0), 1.0)
+        self.assertEqual(minimum_jerk(1.5), 1.0)
+
+        samples = [minimum_jerk(i / 20.0) for i in range(21)]
+        deltas = [samples[i + 1] - samples[i] for i in range(20)]
+        self.assertTrue(all(d >= 0.0 for d in deltas))
+        self.assertGreater(deltas[9], deltas[0] * 4.0)
+        self.assertGreater(deltas[10], deltas[-1] * 4.0)
+
+        # 2. Curve endpoints and residual accumulator exact sum
+        rng = random.Random(42)
+        for sx, sy, ex, ey in [(100, 200, 950, 640), (800, 700, 120, 150), (0, 0, -317, 211)]:
+            curve = create_bezier_curve(sx, sy, ex, ey, curvature=0.2, max_offset=120.0, rng=rng)
+            p_start = curve.evaluate_eased(0.0)
+            p_end = curve.evaluate_eased(1.0)
+            self.assertEqual(p_start, (float(sx), float(sy)))
+            self.assertEqual(p_end, (float(ex), float(ey)))
+
+            acc = ResidualAccumulator(float(sx), float(sy))
+            sum_dx = 0
+            sum_dy = 0
+            for step in range(1, 61):
+                bx, by = curve.evaluate_eased(step / 60.0)
+                dx_i, dy_i = acc.step_to(bx, by)
+                sum_dx += dx_i
+                sum_dy += dy_i
+            self.assertEqual((sum_dx, sum_dy), (ex - sx, ey - sy))
+
+        # 3. Budget allocation & Fast-Path Bypass
+        pre_short, dur_short = allocate_move_budget(0.5, 5.0)
+        self.assertEqual((pre_short, dur_short), (0.5, 0.0))
+
+        pre_fast, dur_fast = allocate_move_budget(0.015, 300.0)
+        self.assertEqual((pre_fast, dur_fast), (0.015, 0.0))
+
+        pre_ok, dur_ok = allocate_move_budget(0.4, 500.0, speed=1.0)
+        self.assertGreater(dur_ok, 0.025)
+        self.assertAlmostEqual(pre_ok + dur_ok, 0.4, places=9)
+
+    def test_smooth_mouse_profile_persistence_and_player(self) -> None:
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.player import MacroPlayer
+        from core.profile_manager import ProfileManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            svc = MacroSuiteService(
+                config_manager=ConfigManager(tmp_path / "config.json"),
+                profile_manager=ProfileManager(tmp_path / "profiles"),
+            )
+            svc.steps = [{"type": "mouse_move", "x": 500, "y": 400, "delay": 0.25}]
+            svc.update_macro_settings(smooth_mouse=True)
+            svc.create_profile("smooth_prof")
+
+            loaded = svc.load_profile("smooth_prof")
+            self.assertTrue(loaded["settings"]["smooth_mouse"])
+            self.assertEqual(loaded["steps"], [{"type": "mouse_move", "x": 500, "y": 400, "delay": 0.25}])
+
+            # Legacy profile without smooth_mouse resets it to False
+            svc.profile_manager.save_profile("legacy_prof", [{"type": "wait", "delay": 0.1}], {"loops": 1})
+            legacy_loaded = svc.load_profile("legacy_prof")
+            self.assertNotIn("smooth_mouse", legacy_loaded["settings"])
+            self.assertFalse(svc.macro_settings["smooth_mouse"])
+
+        calls: list[tuple[str, object]] = []
+        player = MacroPlayer()
+        steps = [
+            {"type": "mouse_move", "x": 500, "y": 500, "delay": 0.20},
+            {"type": "mouse_move", "x": 502, "y": 501, "delay": 0.01},  # fast-path bypass
+            {"type": "mouse_move_rel", "dx": 180, "dy": -90, "delay": 0.20},
+            {"type": "mouse_down", "button": "left", "x": 700, "y": 300, "delay": 0.20},
+        ]
+        with (
+            mock.patch("core.win_input.get_cursor_pos", return_value=(100, 100)),
+            mock.patch(
+                "core.win_input.move_mouse_bezier",
+                side_effect=lambda x, y, dur, **_kw: calls.append(("bezier_abs", (x, y, round(dur, 3)))) or True,
+            ),
+            mock.patch(
+                "core.win_input.move_mouse_relative_bezier",
+                side_effect=lambda dx, dy, dur, **_kw: calls.append(("bezier_rel", (dx, dy, round(dur, 3)))) or True,
+            ),
+            mock.patch(
+                "core.win_input.move_mouse",
+                side_effect=lambda x, y: calls.append(("direct_abs", (x, y))) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_down",
+                side_effect=lambda btn, x=None, y=None: calls.append(("mouse_down", (btn, x, y))) or True,
+            ),
+            mock.patch("core.win_input.mouse_up", return_value=True),
+        ):
+            started = player.start(
+                steps=steps,
+                loops=1,
+                speed=1.0,
+                randomize_timing=False,
+                require_roblox=False,
+                smooth_mouse=True,
+            )
+            self.assertTrue(started)
+            if player._thread is not None:
+                player._thread.join(timeout=3.0)
+
+        self.assertEqual(calls[0][0], "bezier_abs")
+        self.assertEqual(calls[0][1][:2], (500, 500))
+        self.assertEqual(calls[1], ("direct_abs", (502, 501)))
+        self.assertEqual(calls[2][0], "bezier_rel")
+        self.assertEqual(calls[2][1][:2], (180, -90))
+        self.assertEqual(calls[3][0], "bezier_abs")
+        self.assertEqual(calls[3][1][:2], (700, 300))
+        self.assertEqual(calls[4], ("mouse_down", ("left", None, None)))
 
 
 if __name__ == "__main__":
