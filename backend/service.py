@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 from core import roblox_detector, win_input
 from core.autoclicker import ACTIVATION_HOLD, AutoClickerWorker
+from core.i18n import init_language, set_language, tr
 from core.config_manager import (
     ConfigManager,
     DEFAULT_ANTI_AFK_CONFIG,
@@ -92,6 +93,39 @@ STEP_TYPE_LABELS: dict[str, str] = {
     "wait_pixel": "Пиксель",
 }
 
+
+def get_afk_mode_label(mode: str) -> str:
+    """Return localized display label for an Anti-AFK mode."""
+    keys = {
+        AFK_MODE_RANDOM: "afk.mode_random",
+        AFK_MODE_PING_PONG: "afk.mode_ping_pong",
+        AFK_MODE_SAFE_ZOOM: "afk.mode_safe_zoom",
+    }
+    return tr(keys[mode]) if mode in keys else AFK_MODE_LABELS.get(mode, mode)
+
+
+def get_afk_mode_hint(mode: str) -> str:
+    """Return localized tooltip hint for an Anti-AFK mode."""
+    keys = {
+        AFK_MODE_RANDOM: "afk.hint_random",
+        AFK_MODE_PING_PONG: "afk.hint_ping_pong",
+        AFK_MODE_SAFE_ZOOM: "afk.hint_safe_zoom",
+    }
+    return tr(keys[mode]) if mode in keys else AFK_MODE_HINTS.get(mode, "")
+
+
+def get_afk_presets() -> list[tuple[str, dict[str, Any]]]:
+    """Return localized Anti-AFK presets."""
+    key_map = ["afk.preset_jump", "afk.preset_farm", "afk.preset_ping"]
+    return [(tr(key_map[i]), cfg) for i, (_title, cfg) in enumerate(AFK_PRESETS)]
+
+
+def get_step_type_label(step_type: str) -> str:
+    """Return localized display label for a macro step type."""
+    key = f"step.{step_type}"
+    translated = tr(key)
+    return step_type if translated == key else translated
+
 _MODIFIER_VARIANTS: dict[str, set[str]] = {
     "ctrl": {"ctrl", "ctrl_l", "ctrl_r"},
     "alt": {"alt", "alt_l", "alt_r"},
@@ -119,13 +153,15 @@ def format_step_params(step: dict[str, Any]) -> str:
     if stype == "mouse_scroll":
         return f"dx={step.get('dx', 0)}, dy={step.get('dy', 0)}"
     if stype == "wait":
-        return f"{float(step.get('delay', 0.0)):.3f} с"
+        unit = tr("afk.sec_suffix").strip()
+        return f"{float(step.get('delay', 0.0)):.3f} {unit}"
     if stype == "wait_pixel":
         rgb = step.get("rgb") or (0, 0, 0)
         cond = "≠" if str(step.get("condition", "match")).lower() == "mismatch" else "="
         tol = int(step.get("tolerance", 15))
         tout = float(step.get("timeout_sec", 10.0))
-        return f"({step.get('x', 0)},{step.get('y', 0)}) RGB({rgb[0]},{rgb[1]},{rgb[2]}) {cond}±{tol} [{tout:g}с]"
+        unit = tr("afk.sec_suffix").strip()
+        return f"({step.get('x', 0)},{step.get('y', 0)}) RGB({rgb[0]},{rgb[1]},{rgb[2]}) {cond}±{tol} [{tout:g}{unit}]"
     return str(step)
 
 
@@ -167,6 +203,7 @@ class MacroSuiteService:
         self.reconnect_config: dict[str, Any] = copy.deepcopy(loaded.get("reconnect", DEFAULT_RECONNECT_CONFIG))
         self.autoclicker_config: dict[str, Any] = copy.deepcopy(loaded.get("autoclicker", DEFAULT_AUTOCLICKER_CONFIG))
         self.app_config["autostart"] = autostart.is_autostart_enabled()
+        init_language(self.app_config.get("language"))
 
         self.current_profile_name: str | None = None
         self.steps: list[dict[str, Any]] = []
@@ -374,10 +411,10 @@ class MacroSuiteService:
 
     def update_hotkey(self, action: str, new_spec: str) -> tuple[bool, str]:
         if action not in ("record", "play", "stop", "autoclicker"):
-            return False, "Неизвестное действие"
+            return False, tr("svc.unknown_action")
         norm = normalize_hotkey(new_spec)
         if not norm:
-            return False, "Недопустимая клавиша"
+            return False, tr("svc.invalid_key")
 
         updated = dict(self.hotkeys)
         for other_action, other_spec in updated.items():
@@ -390,7 +427,7 @@ class MacroSuiteService:
         self.config_manager.save_hotkeys(self.hotkeys)
         self.hotkey_service.update_bindings(self.hotkeys)
         self._emit_state_changed()
-        return True, f"Хоткей обновлён: {norm.upper()}"
+        return True, tr("svc.hotkey_updated", key=norm.upper())
 
     def reset_hotkeys(self) -> None:
         self.hotkeys = copy.deepcopy(DEFAULT_HOTKEYS_CONFIG)
@@ -409,13 +446,20 @@ class MacroSuiteService:
             self._emit_state_changed()
             return ok, msg
 
+        if key == "language":
+            lang = set_language(str(value))
+            self.app_config["language"] = lang
+            self.config_manager.save_app(self.app_config)
+            self._emit_state_changed()
+            return True, ""
+
         if key in ("always_on_top", "close_to_tray", "start_minimized", "hud_overlay", "last_profile"):
             self.app_config[key] = value
             self.config_manager.save_app(self.app_config)
             self._emit_state_changed()
             return True, ""
 
-        return False, "Неизвестный параметр"
+        return False, tr("svc.unknown_setting")
 
     # ---- Profiles & steps ----
     def list_profiles(self) -> list[str]:
@@ -434,7 +478,7 @@ class MacroSuiteService:
 
     def load_profile(self, name: str) -> dict[str, Any]:
         if self.is_recording or self.is_playing:
-            raise RuntimeError("Остановите запись или воспроизведение перед сменой профиля.")
+            raise RuntimeError(tr("svc.stop_before_profile"))
         data = self.profile_manager.load_profile(name)
         self.current_profile_name = data["name"]
         self.steps = list(data.get("steps") or [])
@@ -457,27 +501,27 @@ class MacroSuiteService:
         self._state_revision += 1
         self.app_config["last_profile"] = self.current_profile_name
         self.config_manager.save_app(self.app_config)
-        self._emit_status(f"Загружен профиль «{self.current_profile_name}» ({len(self.steps)} шагов)")
+        self._emit_status(tr("svc.profile_loaded", name=self.current_profile_name, count=len(self.steps)))
         self._emit_state_changed()
         return data
 
     def create_profile(self, name: str) -> str:
         safe = self.profile_manager.sanitize_name(name)
         if self.profile_manager.profile_exists(safe):
-            raise FileExistsError(f"Профиль «{safe}» уже существует.")
+            raise FileExistsError(tr("svc.profile_exists", name=safe))
         self.profile_manager.save_profile(safe, self.steps, self._export_macro_settings())
         self.current_profile_name = safe
         self._is_dirty = False
         self._state_revision += 1
         self.app_config["last_profile"] = safe
         self.config_manager.save_app(self.app_config)
-        self._emit_status(f"Профиль «{safe}» создан.")
+        self._emit_status(tr("svc.profile_created", name=safe))
         self._emit_state_changed()
         return safe
 
     def save_current_profile(self) -> str:
         if not self.current_profile_name:
-            raise ValueError("Нет выбранного профиля.")
+            raise ValueError(tr("svc.no_profile"))
         self.profile_manager.save_profile(
             self.current_profile_name,
             self.steps,
@@ -485,28 +529,28 @@ class MacroSuiteService:
         )
         self._is_dirty = False
         self._state_revision += 1
-        self._emit_status(f"Профиль «{self.current_profile_name}» сохранён.")
+        self._emit_status(tr("svc.profile_saved", name=self.current_profile_name))
         self._emit_state_changed()
         return self.current_profile_name
 
     def rename_profile(self, new_name: str) -> str:
         if not self.current_profile_name:
-            raise ValueError("Нет выбранного профиля.")
+            raise ValueError(tr("svc.no_profile"))
         self.profile_manager.rename_profile(self.current_profile_name, new_name)
         safe = self.profile_manager.sanitize_name(new_name)
         self.current_profile_name = safe
         self._state_revision += 1
         self.app_config["last_profile"] = safe
         self.config_manager.save_app(self.app_config)
-        self._emit_status(f"Профиль переименован в «{safe}».")
+        self._emit_status(tr("svc.profile_renamed", name=safe))
         self._emit_state_changed()
         return safe
 
     def delete_current_profile(self) -> str:
         if not self.current_profile_name:
-            raise ValueError("Нет выбранного профиля.")
+            raise ValueError(tr("svc.no_profile"))
         if self.is_recording or self.is_playing:
-            raise RuntimeError("Остановите запись или воспроизведение перед удалением профиля.")
+            raise RuntimeError(tr("svc.stop_before_delete"))
         deleted = self.current_profile_name
         self.profile_manager.delete_profile(deleted)
         self.current_profile_name = None
@@ -515,7 +559,7 @@ class MacroSuiteService:
         self._state_revision += 1
         self.app_config["last_profile"] = None
         self.config_manager.save_app(self.app_config)
-        self._emit_status(f"Профиль «{deleted}» удалён.")
+        self._emit_status(tr("svc.profile_deleted", name=deleted))
         self._emit_state_changed()
         return deleted
 
@@ -531,20 +575,20 @@ class MacroSuiteService:
             }
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        self._emit_status(f"Профиль экспортирован: {dest.name}")
+        self._emit_status(tr("svc.profile_exported", name=dest.name))
         return dest
 
     def import_profile(self, source_path: str | Path, target_name: str | None = None) -> str:
         """Import a profile from JSON file, resolve name collisions, and activate it."""
         if self.is_recording or self.is_playing:
-            raise RuntimeError("Остановите запись или воспроизведение перед импортом профиля.")
+            raise RuntimeError(tr("svc.stop_before_import"))
         src = Path(source_path)
         raw = json.loads(src.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
-            raise ValueError("Некорректный формат файла профиля.")
+            raise ValueError(tr("svc.invalid_profile_fmt"))
         steps_raw = raw.get("steps")
         if not isinstance(steps_raw, list):
-            raise ValueError("В файле отсутствует список шагов (steps).")
+            raise ValueError(tr("svc.missing_steps"))
         steps = [dict(s) for s in steps_raw if isinstance(s, dict) and s.get("type")]
         settings_raw = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
 
@@ -558,7 +602,7 @@ class MacroSuiteService:
 
         self.profile_manager.save_profile(candidate, steps, settings_raw)
         self.load_profile(candidate)
-        self._emit_status(f"Импортирован профиль «{candidate}» ({len(steps)} шагов).")
+        self._emit_status(tr("svc.profile_imported", name=candidate, count=len(steps)))
         return candidate
 
     def _export_macro_settings(self) -> dict[str, Any]:
@@ -633,7 +677,7 @@ class MacroSuiteService:
         if updated:
             self._is_dirty = True
             self._state_revision += 1
-            self._emit_status(f"Задержка обновлена ({delay:.4f} с).")
+            self._emit_status(tr("svc.delay_updated", delay=delay))
             self._emit_state_changed()
         return delay
 
@@ -734,7 +778,7 @@ class MacroSuiteService:
         if changed:
             self._is_dirty = True
             self._state_revision += 1
-            self._emit_status(f"Задержки масштабированы (×{mult:g}).")
+            self._emit_status(tr("svc.delays_scaled", mult=mult))
             self._emit_state_changed()
         return changed
 
@@ -775,7 +819,7 @@ class MacroSuiteService:
             self.steps = kept
             self._is_dirty = True
             self._state_revision += 1
-            self._emit_status(f"Удалено лишних движений мыши: {removed}")
+            self._emit_status(tr("svc.pruned_moves", count=removed))
             self._emit_state_changed()
         return removed
 
@@ -785,7 +829,7 @@ class MacroSuiteService:
         self.steps = []
         self._is_dirty = True
         self._state_revision += 1
-        self._emit_status("Список шагов очищен.")
+        self._emit_status(tr("svc.steps_cleared"))
         self._emit_state_changed()
         return True
 
@@ -795,8 +839,8 @@ class MacroSuiteService:
             self.stop_recording()
             return False
         if self.player.is_playing:
-            self._emit_status("Сначала остановите воспроизведение.")
-            self._emit_toast("Сначала остановите воспроизведение макроса", "warning")
+            self._emit_status(tr("svc.stop_play_first"))
+            self._emit_toast(tr("svc.stop_play_toast"), "warning")
             return False
 
         self.steps = []
@@ -807,7 +851,7 @@ class MacroSuiteService:
             record_mouse_move=bool(self.macro_settings.get("record_mouse_move", True)),
             relative_mouse_mode=bool(self.macro_settings.get("relative_mouse_mode", False)),
         )
-        self._emit_status("Идёт запись... Нажмите хоткей записи или стоп.")
+        self._emit_status(tr("svc.recording_started"))
         self._emit_state_changed()
         return True
 
@@ -820,7 +864,7 @@ class MacroSuiteService:
         self._state_revision += 1
         if self.callbacks.on_recording_finished is not None:
             self.callbacks.on_recording_finished(list(self.steps))
-        self._emit_status(f"Запись завершена: {len(self.steps)} шагов.")
+        self._emit_status(tr("svc.recording_finished", count=len(self.steps)))
         self._emit_state_changed()
         return list(self.steps)
 
@@ -830,8 +874,8 @@ class MacroSuiteService:
         if self.player.is_playing:
             return False
         if not self.steps:
-            self._emit_status("Нет шагов для воспроизведения.")
-            self._emit_toast("Список шагов пуст — запишите или загрузите макрос", "warning")
+            self._emit_status(tr("svc.no_steps"))
+            self._emit_toast(tr("svc.no_steps_toast"), "warning")
             return False
 
         started = self.player.start(
@@ -844,7 +888,7 @@ class MacroSuiteService:
             smooth_mouse=bool(self.macro_settings.get("smooth_mouse", False)),
         )
         if started:
-            self._emit_status("Воспроизведение макроса запущено...")
+            self._emit_status(tr("svc.playback_started"))
             self._emit_state_changed()
         return started
 
@@ -863,8 +907,8 @@ class MacroSuiteService:
 
     def apply_afk_preset(self, title: str, preset: dict[str, Any]) -> dict[str, Any]:
         updated = self.update_afk_config(preset)
-        self._emit_status(f"Применён пресет «{title}».")
-        self._emit_toast(f"Пресет применён: {title}", "success")
+        self._emit_status(tr("svc.preset_applied", title=title))
+        self._emit_toast(tr("svc.preset_applied_toast", title=title), "success")
         self._emit_state_changed()
         return updated
 
@@ -877,13 +921,13 @@ class MacroSuiteService:
         min_sec = float(self.afk_config.get("min_interval", 45.0))
         max_sec = float(self.afk_config.get("max_interval", 150.0))
         if min_sec <= 0 or max_sec < min_sec:
-            self._emit_toast("Максимум интервала должен быть >= минимума (> 0)", "error")
+            self._emit_toast(tr("svc.invalid_interval"), "error")
             return False
 
         mode = str(self.afk_config.get("mode", AFK_MODE_RANDOM))
         keys = list(self.afk_config.get("allowed_keys") or [])
         if mode == AFK_MODE_RANDOM and not keys:
-            self._emit_toast("Выберите хотя бы одну клавишу для Anti-AFK", "warning")
+            self._emit_toast(tr("svc.select_afk_key"), "warning")
             return False
 
         started = self.anti_afk.start(
@@ -909,7 +953,7 @@ class MacroSuiteService:
         if self.autoclicker.is_running:
             self.autoclicker.stop()
         if was_running:
-            self._emit_status("Остановлено.")
+            self._emit_status(tr("svc.stopped"))
             self._emit_state_changed()
 
     # ---- AutoClicker & Reconnect Watchdog ----

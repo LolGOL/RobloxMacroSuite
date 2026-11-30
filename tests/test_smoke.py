@@ -39,6 +39,7 @@ class SmokeTests(unittest.TestCase):
         import core
         import core.autoclicker
         import core.config_manager
+        import core.i18n
         import core.mouse_bezier
         import core.paths
         import core.pixel_trigger
@@ -365,6 +366,7 @@ class SmokeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
             cm = ConfigManager(tmp_path / "config.json")
+            cm.save_app({"language": "ru"})
             pm = ProfileManager(tmp_path / "profiles")
             service = MacroSuiteService(config_manager=cm, profile_manager=pm)
             controller = BackendController(service=service)
@@ -446,6 +448,20 @@ class SmokeTests(unittest.TestCase):
                 win.afk_tab.hero_btn.set_inactivity(325.0)
                 win.toast.show_toast("Test toast", "success")
                 app.processEvents()
+
+                # Switch language to English live and verify layout & translations across all 4 screens
+                win.settings_tab.btn_lang_en.click()
+                app.processEvents()
+                self.assertEqual(win.titlebar.roblox_status_lbl.text(), "ROBLOX: BACKGROUND")
+                self.assertEqual(win.macro_tab.steps_table.horizontalHeaderItem(1).text(), "ACTION")
+                for idx, page_name in enumerate(("afk_tab", "macro_tab", "utilities_tab", "settings_tab")):
+                    win.carousel.switch_to(idx, animate=False)
+                    app.processEvents()
+                    page = win.carousel.widget(idx)
+                    assert page is not None
+                    _assert_no_sibling_overlaps(page, f"{page_name}_en")
+                _assert_no_sibling_overlaps(win.titlebar, "titlebar_en")
+
                 win.quit_application()
                 app.processEvents()
 
@@ -916,6 +932,115 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(calls[3][0], "bezier_abs")
         self.assertEqual(calls[3][1][:2], (700, 300))
         self.assertEqual(calls[4], ("mouse_down", ("left", None, None)))
+
+    def test_i18n_translations_and_live_switching(self) -> None:
+        from PySide6.QtCore import QLocale
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.i18n import (
+            TRANSLATIONS,
+            detect_system_language,
+            get_language,
+            language_changed,
+            set_language,
+            tr,
+        )
+        from core.profile_manager import ProfileManager
+
+        ru_keys = set(TRANSLATIONS["ru"].keys())
+        en_keys = set(TRANSLATIONS["en"].keys())
+        self.assertEqual(ru_keys, en_keys, "RU and EN translation key sets must match 100%")
+        for lang_code, table in TRANSLATIONS.items():
+            for key, val in table.items():
+                self.assertIsInstance(val, str, f"{lang_code}.{key} must be str")
+                self.assertTrue(val.strip(), f"{lang_code}.{key} must not be empty")
+
+        with mock.patch.object(QLocale, "system", return_value=QLocale("ru_RU")):
+            self.assertEqual(detect_system_language(), "ru")
+        with mock.patch.object(QLocale, "system", return_value=QLocale("en_US")):
+            self.assertEqual(detect_system_language(), "en")
+        with mock.patch.object(QLocale, "system", return_value=QLocale("de_DE")):
+            self.assertEqual(detect_system_language(), "en")
+
+        seen_signals: list[str] = []
+        language_changed.connect(seen_signals.append)
+        try:
+            set_language("ru")
+            self.assertEqual(get_language(), "ru")
+            self.assertEqual(tr("status.idle"), "Ожидание")
+
+            set_language("en")
+            self.assertEqual(get_language(), "en")
+            self.assertEqual(tr("status.idle"), "Idle")
+            self.assertEqual(tr("status.roblox_not_found"), "Roblox not found")
+            self.assertIn("en", seen_signals)
+        finally:
+            language_changed.disconnect(seen_signals.append)
+
+        # Config persistence roundtrip via MacroSuiteService
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            pm = ProfileManager(tmp_path / "profiles")
+            svc = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            svc.update_app_setting("language", "en")
+            self.assertEqual(cm.load_app()["language"], "en")
+
+            set_language("ru")
+            svc2 = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            self.assertEqual(get_language(), "en")
+            self.assertEqual(svc2.app_config["language"], "en")
+
+    def test_language_switch_does_not_trigger_pixel_picker_or_actions(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        from backend.qt_bridge import BackendController
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.i18n import set_language
+        from core.profile_manager import ProfileManager
+        from ui.app import RobloxMacroApp
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            cm.save_app({"language": "ru"})
+            pm = ProfileManager(tmp_path / "profiles")
+            service = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            controller = BackendController(service=service)
+            with (
+                mock.patch.object(service, "start_hotkeys"),
+                mock.patch.object(controller._monitor, "start"),
+            ):
+                win = RobloxMacroApp(controller=controller)
+                with (
+                    mock.patch.object(win.manual_overlay._picker, "start_picking") as pick_mock,
+                    mock.patch.object(win.manual_overlay, "_start_pixel_picker") as slot_mock,
+                    mock.patch.object(service, "toggle_recording") as rec_mock,
+                    mock.patch.object(service, "start_playback") as play_mock,
+                    mock.patch.object(service, "toggle_anti_afk") as afk_mock,
+                    mock.patch.object(service, "start_autoclicker") as clk_mock,
+                ):
+                    set_language("en")
+                    app.processEvents()
+                    set_language("ru")
+                    app.processEvents()
+                    win.settings_tab.btn_lang_en.click()
+                    app.processEvents()
+                    win.settings_tab.btn_lang_ru.click()
+                    app.processEvents()
+
+                    pick_mock.assert_not_called()
+                    slot_mock.assert_not_called()
+                    rec_mock.assert_not_called()
+                    play_mock.assert_not_called()
+                    afk_mock.assert_not_called()
+                    clk_mock.assert_not_called()
+                    self.assertFalse(win.manual_overlay._picker.isVisible())
+                win.quit_application()
+                app.processEvents()
 
 
 if __name__ == "__main__":

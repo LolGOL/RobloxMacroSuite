@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QPointF,
     QPropertyAnimation,
     QRectF,
+    QSignalBlocker,
     QSize,
     Qt,
     Property,
@@ -47,6 +48,7 @@ from PySide6.QtWidgets import (
 )
 
 from backend.hotkeys import format_hotkey_badge, normalize_hotkey
+from core.i18n import language_changed, tr
 from ui.theme import TOKENS, make_display_font, make_mono_font, refresh_style
 
 
@@ -234,6 +236,7 @@ class PulseStatusIndicator(QWidget):
         super().__init__(parent)
         self._pulse = 0.0
         self._active = False
+        self._active_names: list[str] = []
         self._color = QColor(TOKENS.ink_muted)
         self._text = "IDLE"
 
@@ -247,6 +250,15 @@ class PulseStatusIndicator(QWidget):
         self._anim.setEndValue(0.0)
         self._anim.setLoopCount(-1)
         self._anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        language_changed.connect(self.retranslate_ui)
+
+    def retranslate_ui(self, _lang: str | None = None) -> None:
+        tooltip = (
+            tr("pulse.active_modules", modules=", ".join(self._active_names))
+            if self._active_names
+            else tr("pulse.no_modules")
+        )
+        self.setToolTip(tooltip)
 
     def get_pulse(self) -> float:
         return self._pulse
@@ -307,10 +319,11 @@ class PulseStatusIndicator(QWidget):
             label = "IDLE"
             hex_color = TOKENS.ink_muted
 
+        self._active_names = list(active_names)
         tooltip = (
-            f"Активные модули: {', '.join(active_names)}"
+            tr("pulse.active_modules", modules=", ".join(active_names))
             if active_names
-            else "Фоновые модули не запущены"
+            else tr("pulse.no_modules")
         )
         self._apply_telemetry(bool(active_names), hex_color, label, tooltip)
 
@@ -748,6 +761,9 @@ class PageIndicatorBar(QFrame):
     def set_drag_progress(self, progress: float) -> None:
         self.dots.set_progress(progress)
 
+    def set_labels(self, labels: list[str]) -> None:
+        self._labels = list(labels)
+
 
 class HeroAfkCoreButton(QAbstractButton):
     """Minimalist circular Anti-AFK button with smooth inactivity ring and soft active glow."""
@@ -768,6 +784,7 @@ class HeroAfkCoreButton(QAbstractButton):
         self._pulse_anim.setStartValue(0.0)
         self._pulse_anim.setEndValue(1.0)
         self._pulse_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        language_changed.connect(self.update)
 
     def get_pulse_progress(self) -> float:
         return self._pulse_progress
@@ -883,8 +900,8 @@ class HeroAfkCoreButton(QAbstractButton):
             border_c = QColor(TOKENS.signal_active)
             border_c.setAlpha(190 if self._hovered else 130)
             icon_c = QColor(TOKENS.signal_active)
-            title_txt = "СТОП" if self._hovered else "АКТИВЕН"
-            sub_txt = "НАЖМИТЕ" if self._hovered else "ANTI-AFK"
+            title_txt = tr("hero.stop") if self._hovered else tr("hero.active")
+            sub_txt = tr("hero.click") if self._hovered else tr("hero.sub")
             title_c = QColor(TOKENS.signal_active)
         else:
             if self._pressed:
@@ -895,8 +912,8 @@ class HeroAfkCoreButton(QAbstractButton):
                 fill_c = QColor(TOKENS.surface_section)
             border_c = QColor(255, 255, 255, 38 if self._hovered else 16)
             icon_c = QColor(TOKENS.ink_primary if self._hovered else TOKENS.ink_secondary)
-            title_txt = "ЗАПУСК"
-            sub_txt = "ANTI-AFK"
+            title_txt = tr("hero.start")
+            sub_txt = tr("hero.sub")
             title_c = QColor(TOKENS.ink_primary)
 
         painter.setBrush(fill_c)
@@ -1237,17 +1254,21 @@ class InlineModalOverlay(QFrame):
         btn_row.setSpacing(6)
         btn_row.addStretch(1)
 
-        self._cancel_btn = QPushButton("Отмена", card)
+        self._cancel_btn = QPushButton(tr("modal.cancel"), card)
         self._cancel_btn.clicked.connect(self.close_overlay)
         btn_row.addWidget(self._cancel_btn)
 
-        self._ok_btn = QPushButton("Подтвердить", card)
+        self._ok_btn = QPushButton(tr("modal.confirm"), card)
         self._ok_btn.setObjectName("accentBtn")
         self._ok_btn.clicked.connect(self._accept)
         btn_row.addWidget(self._ok_btn)
         card_lay.addLayout(btn_row)
 
         outer.addWidget(card)
+        language_changed.connect(self.retranslate_ui)
+
+    def retranslate_ui(self, _lang: str | None = None) -> None:
+        self._cancel_btn.setText(tr("modal.cancel"))
 
     def ask_text(
         self,
@@ -1361,10 +1382,11 @@ class PixelPickerOverlay(QFrame):
         self._coord_lbl.setStyleSheet(f"color: {TOKENS.ink_primary};")
         col.addWidget(self._coord_lbl)
 
-        hint = QLabel("ЛКМ / Space — выбрать • Esc — отмена", self)
-        hint.setStyleSheet(f"font-size: 10px; color: {TOKENS.ink_secondary};")
-        col.addWidget(hint)
+        self._hint_lbl = QLabel(tr("picker.hint"), self)
+        self._hint_lbl.setStyleSheet(f"font-size: 10px; color: {TOKENS.ink_secondary};")
+        col.addWidget(self._hint_lbl)
         lay.addLayout(col)
+        language_changed.connect(self.retranslate_ui)
 
         from PySide6.QtCore import QTimer
 
@@ -1372,6 +1394,9 @@ class PixelPickerOverlay(QFrame):
         self._timer.setInterval(30)
         self._timer.timeout.connect(self._poll)
         self._armed = False
+
+    def retranslate_ui(self, _lang: str | None = None) -> None:
+        self._hint_lbl.setText(tr("picker.hint"))
 
     def start_picking(self) -> None:
         self._armed = False
@@ -1453,16 +1478,16 @@ class ManualStepOverlay(QFrame):
         lay.setContentsMargins(14, 12, 14, 12)
         lay.setSpacing(8)
 
-        self._title_lbl = QLabel("ДОБАВИТЬ ШАГ ВРУЧНУЮ", card)
+        self._title_lbl = QLabel(tr("step_dlg.add_title"), card)
         self._title_lbl.setFont(make_display_font(10, bold=True))
         self._title_lbl.setStyleSheet(f"color: {TOKENS.ink_primary}; letter-spacing: 0.5px;")
         lay.addWidget(self._title_lbl)
 
         self._type_combo = QComboBox(card)
-        self._type_combo.addItem("Пауза (Wait)", "wait")
-        self._type_combo.addItem("Нажатие клавиши", "key")
-        self._type_combo.addItem("Клик мыши", "click")
-        self._type_combo.addItem("Экранный триггер (Wait Pixel)", "wait_pixel")
+        self._type_combo.addItem(tr("step_dlg.type_wait"), "wait")
+        self._type_combo.addItem(tr("step_dlg.type_key"), "key")
+        self._type_combo.addItem(tr("step_dlg.type_click"), "click")
+        self._type_combo.addItem(tr("step_dlg.type_wait_pixel"), "wait_pixel")
         self._type_combo.currentIndexChanged.connect(self._on_type_changed)
         lay.addWidget(self._type_combo)
 
@@ -1471,11 +1496,11 @@ class ManualStepOverlay(QFrame):
         key_lay = QHBoxLayout(self._key_row)
         key_lay.setContentsMargins(0, 0, 0, 0)
         key_lay.setSpacing(6)
-        key_lbl = QLabel("Клавиша:", self._key_row)
-        key_lbl.setObjectName("mutedLabel")
-        key_lay.addWidget(key_lbl)
+        self._key_lbl = QLabel(tr("step_dlg.key_lbl"), self._key_row)
+        self._key_lbl.setObjectName("mutedLabel")
+        key_lay.addWidget(self._key_lbl)
         self._key_badge = HotkeyBadgeButton("space", self._key_row, single_key=True)
-        self._key_badge.setToolTip("Нажмите и задайте клавишу на клавиатуре")
+        self._key_badge.setToolTip(tr("step_dlg.key_tip"))
         key_lay.addWidget(self._key_badge, 1)
         lay.addWidget(self._key_row)
 
@@ -1509,7 +1534,7 @@ class ManualStepOverlay(QFrame):
 
         pick_row = QHBoxLayout()
         pick_row.setSpacing(6)
-        self._pick_btn = QPushButton("Пипетка (Выбрать пиксель)", self._pixel_box)
+        self._pick_btn = QPushButton(tr("step_dlg.pick_btn"), self._pixel_box)
         self._pick_btn.setObjectName("accentBtn")
         self._pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._pick_btn.clicked.connect(self._start_pixel_picker)
@@ -1572,8 +1597,8 @@ class ManualStepOverlay(QFrame):
         cond_row = QHBoxLayout()
         cond_row.setSpacing(5)
         self._px_cond_combo = QComboBox(self._pixel_box)
-        self._px_cond_combo.addItem("Ждать цвет (match)", "match")
-        self._px_cond_combo.addItem("Ждать смену (mismatch)", "mismatch")
+        self._px_cond_combo.addItem(tr("step_dlg.cond_match"), "match")
+        self._px_cond_combo.addItem(tr("step_dlg.cond_mismatch"), "mismatch")
         cond_row.addWidget(self._px_cond_combo, 1)
 
         self._px_tol_spin = QSpinBox(self._pixel_box)
@@ -1592,14 +1617,14 @@ class ManualStepOverlay(QFrame):
         self._px_timeout_spin.setRange(0.0, 3600.0)
         self._px_timeout_spin.setDecimals(1)
         self._px_timeout_spin.setValue(10.0)
-        self._px_timeout_spin.setSuffix(" с")
+        self._px_timeout_spin.setSuffix(tr("afk.sec_suffix"))
         self._px_timeout_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         self._px_timeout_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         tout_row.addWidget(self._px_timeout_spin, 1)
 
         self._px_ontimeout_combo = QComboBox(self._pixel_box)
-        self._px_ontimeout_combo.addItem("Таймаут: продолжить", "continue")
-        self._px_ontimeout_combo.addItem("Таймаут: остановить", "stop")
+        self._px_ontimeout_combo.addItem(tr("step_dlg.timeout_continue"), "continue")
+        self._px_ontimeout_combo.addItem(tr("step_dlg.timeout_stop"), "stop")
         tout_row.addWidget(self._px_ontimeout_combo, 1)
         px_lay.addLayout(tout_row)
 
@@ -1608,9 +1633,9 @@ class ManualStepOverlay(QFrame):
         # Delay input
         delay_row = QHBoxLayout()
         delay_row.setSpacing(6)
-        delay_lbl = QLabel("Задержка (с):", card)
-        delay_lbl.setObjectName("mutedLabel")
-        delay_row.addWidget(delay_lbl)
+        self._delay_lbl = QLabel(tr("step_dlg.delay_lbl"), card)
+        self._delay_lbl.setObjectName("mutedLabel")
+        delay_row.addWidget(self._delay_lbl)
         self._delay_spin = QDoubleSpinBox(card)
         self._delay_spin.setRange(0.0, 3600.0)
         self._delay_spin.setDecimals(3)
@@ -1624,10 +1649,10 @@ class ManualStepOverlay(QFrame):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         btn_row.addStretch(1)
-        cancel_btn = QPushButton("Отмена", card)
-        cancel_btn.clicked.connect(self.close_overlay)
-        btn_row.addWidget(cancel_btn)
-        self._ok_btn = QPushButton("Добавить", card)
+        self._cancel_btn = QPushButton(tr("modal.cancel"), card)
+        self._cancel_btn.clicked.connect(self.close_overlay)
+        btn_row.addWidget(self._cancel_btn)
+        self._ok_btn = QPushButton(tr("modal.add"), card)
         self._ok_btn.setObjectName("accentBtn")
         self._ok_btn.clicked.connect(self._accept)
         btn_row.addWidget(self._ok_btn)
@@ -1635,6 +1660,32 @@ class ManualStepOverlay(QFrame):
 
         outer.addWidget(card)
         self._on_type_changed()
+        language_changed.connect(self.retranslate_ui)
+
+    def retranslate_ui(self, _lang: str | None = None) -> None:
+        is_edit = self._edit_step_type is not None
+        self._title_lbl.setText(tr("step_dlg.edit_title") if is_edit else tr("step_dlg.add_title"))
+        self._ok_btn.setText(tr("modal.save") if is_edit else tr("modal.add"))
+        with (
+            QSignalBlocker(self._type_combo),
+            QSignalBlocker(self._px_cond_combo),
+            QSignalBlocker(self._px_ontimeout_combo),
+            QSignalBlocker(self._px_timeout_spin),
+        ):
+            self._type_combo.setItemText(0, tr("step_dlg.type_wait"))
+            self._type_combo.setItemText(1, tr("step_dlg.type_key"))
+            self._type_combo.setItemText(2, tr("step_dlg.type_click"))
+            self._type_combo.setItemText(3, tr("step_dlg.type_wait_pixel"))
+            self._px_cond_combo.setItemText(0, tr("step_dlg.cond_match"))
+            self._px_cond_combo.setItemText(1, tr("step_dlg.cond_mismatch"))
+            self._px_timeout_spin.setSuffix(tr("afk.sec_suffix"))
+            self._px_ontimeout_combo.setItemText(0, tr("step_dlg.timeout_continue"))
+            self._px_ontimeout_combo.setItemText(1, tr("step_dlg.timeout_stop"))
+        self._key_lbl.setText(tr("step_dlg.key_lbl"))
+        self._key_badge.setToolTip(tr("step_dlg.key_tip"))
+        self._pick_btn.setText(tr("step_dlg.pick_btn"))
+        self._delay_lbl.setText(tr("step_dlg.delay_lbl"))
+        self._cancel_btn.setText(tr("modal.cancel"))
 
     def _on_type_changed(self) -> None:
         kind = self._type_combo.currentData()
@@ -1679,8 +1730,8 @@ class ManualStepOverlay(QFrame):
 
     def open_dialog(self, on_submit: Callable[[list[dict[str, object]]], None]) -> None:
         self._edit_step_type = None
-        self._title_lbl.setText("ДОБАВИТЬ ШАГ ВРУЧНУЮ")
-        self._ok_btn.setText("Добавить")
+        self._title_lbl.setText(tr("step_dlg.add_title"))
+        self._ok_btn.setText(tr("modal.add"))
         self._type_combo.setEnabled(True)
         self._btn_combo.setEnabled(True)
         self._on_submit = on_submit
@@ -1698,8 +1749,8 @@ class ManualStepOverlay(QFrame):
         """Open overlay pre-populated with an existing step for editing."""
         stype = str(step.get("type", "wait"))
         self._edit_step_type = stype
-        self._title_lbl.setText("РЕДАКТИРОВАТЬ ШАГ")
-        self._ok_btn.setText("Сохранить")
+        self._title_lbl.setText(tr("step_dlg.edit_title"))
+        self._ok_btn.setText(tr("modal.save"))
         self._type_combo.setEnabled(False)
         self._delay_spin.setValue(float(step.get("delay", 0.0)))
 
@@ -1844,16 +1895,16 @@ class HudOverlayWidget(QFrame):
         self._dot.setStyleSheet(f"background-color: {TOKENS.ink_muted}; border-radius: 3px; border: none;")
         lay.addWidget(self._dot)
 
-        self._label = QLabel("ROBLOX MACRO • IDLE", self)
+        self._label = QLabel(tr("hud.idle"), self)
         self._label.setFont(make_mono_font(8, bold=True))
         self._label.setStyleSheet(f"color: {TOKENS.ink_primary};")
         lay.addWidget(self._label)
 
-        self.afk_btn = QPushButton("AFK", self)
+        self.afk_btn = QPushButton(tr("hud.afk_btn"), self)
         self.afk_btn.setFixedHeight(18)
         self.afk_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.afk_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.afk_btn.setToolTip("Включить/остановить Anti-AFK (без потери фокуса Roblox)")
+        self.afk_btn.setToolTip(tr("hud.afk_btn_tip"))
         self.afk_btn.setStyleSheet(
             f"QPushButton {{ background: {TOKENS.surface_elevated}; color: {TOKENS.ink_secondary}; "
             f"border: 1px solid {TOKENS.border_bevel}; border-radius: 5px; padding: 0 6px; font-size: 9px; font-weight: 700; }}"
@@ -1866,7 +1917,7 @@ class HudOverlayWidget(QFrame):
         self.stop_btn.setFixedSize(20, 18)
         self.stop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.stop_btn.setToolTip("Остановить активные задачи")
+        self.stop_btn.setToolTip(tr("hud.stop_btn_tip"))
         self.stop_btn.setStyleSheet(
             f"QPushButton {{ background: {TOKENS.surface_elevated}; color: {TOKENS.ink_secondary}; "
             f"border: 1px solid {TOKENS.border_bevel}; border-radius: 5px; font-size: 9px; }}"
@@ -1879,6 +1930,16 @@ class HudOverlayWidget(QFrame):
             f"QFrame#hudOverlay {{ background-color: {TOKENS.surface_hud}; "
             f"border: 1px solid {TOKENS.border_bevel_hover}; border-radius: {TOKENS.radius_control}px; }}"
         )
+        self._hud_state = "idle"
+        language_changed.connect(self.retranslate_ui)
+        self.reposition()
+
+    def retranslate_ui(self, _lang: str | None = None) -> None:
+        self.afk_btn.setText(tr("hud.afk_btn"))
+        self.afk_btn.setToolTip(tr("hud.afk_btn_tip"))
+        self.stop_btn.setToolTip(tr("hud.stop_btn_tip"))
+        if self._hud_state == "idle":
+            self._label.setText(tr("hud.idle"))
         self.reposition()
 
     def showEvent(self, event: object) -> None:
@@ -1903,6 +1964,7 @@ class HudOverlayWidget(QFrame):
             self.move(geom.right() - self.width() - 16, geom.top() + 14)
 
     def update_hud(self, state: str, text: str) -> None:
+        self._hud_state = state
         colors = {
             "idle": TOKENS.ink_muted,
             "recording": TOKENS.signal_record,

@@ -6,6 +6,7 @@ from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
+from core.i18n import language_changed, tr
 from core.paths import resource_path
 from ui.theme import TOKENS, make_mono_font, refresh_style
 from ui.widgets import PulseStatusIndicator, create_vector_icon
@@ -23,6 +24,7 @@ class CustomTitleBar(QFrame):
         self.setObjectName("titleBar")
         self.setFixedHeight(36)
         self._drag_offset: QPoint | None = None
+        self._roblox_state: str = "NOT_RUNNING"
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 0, 6, 0)
@@ -48,16 +50,14 @@ class CustomTitleBar(QFrame):
             self._icon_label.setPixmap(mono)
         layout.addWidget(self._icon_label)
 
-        title = QLabel("ROBLOX MACRO", self)
-        title.setObjectName("appTitleLabel")
-        layout.addWidget(title)
+        self._title_lbl = QLabel(tr("titlebar.app_name"), self)
+        self._title_lbl.setObjectName("appTitleLabel")
+        layout.addWidget(self._title_lbl)
 
-        self.roblox_status_lbl = QLabel("ROBLOX: ОФФЛАЙН", self)
+        self.roblox_status_lbl = QLabel(tr("titlebar.roblox_offline"), self)
         self.roblox_status_lbl.setFont(make_mono_font(7, bold=True))
         self.roblox_status_lbl.setStyleSheet(f"color: {TOKENS.ink_muted};")
-        self.roblox_status_lbl.setToolTip(
-            "Отслеживается процесс RobloxPlayerBeta.exe (%LOCALAPPDATA%\\Roblox\\Versions)"
-        )
+        self.roblox_status_lbl.setToolTip(tr("titlebar.roblox_watch_tip"))
         layout.addWidget(self.roblox_status_lbl)
 
         layout.addStretch(1)
@@ -96,6 +96,9 @@ class CustomTitleBar(QFrame):
         self.close_btn.clicked.connect(self.closeRequested.emit)
         layout.addWidget(self.close_btn)
 
+        language_changed.connect(self.retranslate_ui)
+        self.retranslate_ui()
+
     def set_pinned(self, pinned: bool) -> None:
         self.pin_btn.blockSignals(True)
         self.pin_btn.setChecked(pinned)
@@ -113,19 +116,27 @@ class CustomTitleBar(QFrame):
         )
         refresh_style(self.pin_btn)
 
+    def retranslate_ui(self, _lang: str | None = None) -> None:
+        self._title_lbl.setText(tr("titlebar.app_name"))
+        self.pin_btn.setToolTip(tr("titlebar.pin_tip"))
+        self.tray_btn.setToolTip(tr("titlebar.tray_tip"))
+        self.close_btn.setToolTip(tr("titlebar.close_tip"))
+        self.set_roblox_state(self._roblox_state)
+
     def set_roblox_state(self, state: str) -> None:
+        self._roblox_state = state
         if state == "FOREGROUND":
-            self.roblox_status_lbl.setText("ROBLOX: АКТИВЕН")
+            self.roblox_status_lbl.setText(tr("titlebar.roblox_active"))
             self.roblox_status_lbl.setStyleSheet(f"color: {TOKENS.signal_active};")
-            self.roblox_status_lbl.setToolTip("RobloxPlayerBeta.exe на переднем плане")
+            self.roblox_status_lbl.setToolTip(tr("titlebar.roblox_active_tip"))
         elif state == "BACKGROUND":
-            self.roblox_status_lbl.setText("ROBLOX: В ФОНЕ")
+            self.roblox_status_lbl.setText(tr("titlebar.roblox_bg"))
             self.roblox_status_lbl.setStyleSheet(f"color: {TOKENS.ink_secondary};")
-            self.roblox_status_lbl.setToolTip("RobloxPlayerBeta.exe запущен в фоне")
+            self.roblox_status_lbl.setToolTip(tr("titlebar.roblox_bg_tip"))
         else:
-            self.roblox_status_lbl.setText("ROBLOX: ОФФЛАЙН")
+            self.roblox_status_lbl.setText(tr("titlebar.roblox_offline"))
             self.roblox_status_lbl.setStyleSheet(f"color: {TOKENS.ink_muted};")
-            self.roblox_status_lbl.setToolTip("RobloxPlayerBeta.exe не обнаружен")
+            self.roblox_status_lbl.setToolTip(tr("titlebar.roblox_offline_tip"))
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

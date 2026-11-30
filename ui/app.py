@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from backend.qt_bridge import BackendController
+from core.i18n import language_changed, tr
 from core.paths import resource_path
 from core.player import UIPI_BLOCKED_MESSAGE
 from ui.tabs.afk_tab import AntiAfkTab
@@ -102,7 +103,7 @@ class RobloxMacroApp(QMainWindow):
 
         # Bottom interactive page indicator bar (dots/pills + side chevrons)
         self.nav_bar = PageIndicatorBar(
-            ["ANTI-AFK", "МАКРОСЫ", "УТИЛИТЫ", "НАСТРОЙКИ"],
+            [tr("nav.afk"), tr("nav.macro"), tr("nav.utilities"), tr("nav.settings")],
             self.root_container,
         )
         root_lay.addWidget(self.nav_bar)
@@ -157,25 +158,25 @@ class RobloxMacroApp(QMainWindow):
             """
         )
 
-        self._act_show = QAction("Показать окно", menu)
+        self._act_show = QAction(tr("tray.show"), menu)
         self._act_show.triggered.connect(self.restore_from_tray)
         menu.addAction(self._act_show)
         menu.addSeparator()
 
-        self._act_play = QAction("Запустить макрос", menu)
+        self._act_play = QAction(tr("tray.play"), menu)
         self._act_play.triggered.connect(self.controller.start_playback)
         menu.addAction(self._act_play)
 
-        self._act_afk = QAction("Запустить Anti-AFK", menu)
+        self._act_afk = QAction(tr("tray.afk_start"), menu)
         self._act_afk.triggered.connect(self.controller.toggle_anti_afk)
         menu.addAction(self._act_afk)
 
-        self._act_stop = QAction("Стоп всё", menu)
+        self._act_stop = QAction(tr("tray.stop"), menu)
         self._act_stop.triggered.connect(self.controller.stop_all)
         menu.addAction(self._act_stop)
         menu.addSeparator()
 
-        self._act_quit = QAction("Выход", menu)
+        self._act_quit = QAction(tr("tray.quit"), menu)
         self._act_quit.triggered.connect(self.quit_application)
         menu.addAction(self._act_quit)
 
@@ -205,6 +206,16 @@ class RobloxMacroApp(QMainWindow):
         self.controller.robloxStateChanged.connect(self._on_roblox_state_changed)
         self.controller.watchdogStatusChanged.connect(self.utilities_tab.set_watchdog_status)
         self.controller.uipiBlocked.connect(self._on_uipi_blocked)
+        language_changed.connect(self.retranslate_ui)
+
+    def retranslate_ui(self, _lang: str | None = None) -> None:
+        self.setWindowTitle(tr("app.title"))
+        self.nav_bar.set_labels([tr("nav.afk"), tr("nav.macro"), tr("nav.utilities"), tr("nav.settings")])
+        self._act_show.setText(tr("tray.show"))
+        self._act_play.setText(tr("tray.play"))
+        self._act_stop.setText(tr("tray.stop"))
+        self._act_quit.setText(tr("tray.quit"))
+        self._update_status_indicators()
 
     def _set_status_text(self, message: str) -> None:
         self.nav_bar.setToolTip(message)
@@ -213,8 +224,9 @@ class RobloxMacroApp(QMainWindow):
         self.titlebar.set_roblox_state(state)
 
     def _on_uipi_blocked(self) -> None:
-        self._set_status_text(UIPI_BLOCKED_MESSAGE)
-        self.toast.show_toast("Ввод заблокирован Windows (UIPI) — запустите от имени администратора", "error", 3600)
+        msg = tr("svc.uipi_blocked")
+        self._set_status_text(msg)
+        self.toast.show_toast(msg, "error", 3600)
 
     def _update_status_indicators(self) -> None:
         is_rec = self.service.is_recording
@@ -223,15 +235,15 @@ class RobloxMacroApp(QMainWindow):
         is_clk = self.service.is_autoclicker_running
 
         if is_rec:
-            tray_tip = "Roblox Macro — Идёт запись"
+            tray_tip = tr("tray.tip_recording")
         elif is_play:
-            tray_tip = "Roblox Macro — Воспроизведение"
+            tray_tip = tr("tray.tip_playing")
         elif is_afk:
-            tray_tip = "Roblox Macro — Anti-AFK активен"
+            tray_tip = tr("tray.tip_afk")
         elif is_clk:
-            tray_tip = "Roblox Macro — Автокликер активен"
+            tray_tip = tr("tray.tip_autoclicker")
         else:
-            tray_tip = "Roblox Macro & Anti-AFK Suite"
+            tray_tip = tr("tray.tip_idle")
 
         self.titlebar.status_pill.set_modules(
             afk=is_afk,
@@ -240,7 +252,7 @@ class RobloxMacroApp(QMainWindow):
             autoclicker=is_clk,
         )
         self.tray_icon.setToolTip(tray_tip)
-        self._act_afk.setText("Остановить Anti-AFK" if is_afk else "Запустить Anti-AFK")
+        self._act_afk.setText(tr("tray.afk_stop") if is_afk else tr("tray.afk_start"))
         self._act_play.setEnabled(not is_play)
         self._refresh_hud_state()
 
@@ -255,16 +267,16 @@ class RobloxMacroApp(QMainWindow):
         if not self.service.app_config.get("hud_overlay", False):
             return
         if self.service.is_recording:
-            self.hud_overlay.update_hud("recording", "Запись макроса...")
+            self.hud_overlay.update_hud("recording", tr("hud.recording"))
         elif self.service.is_playing:
-            self.hud_overlay.update_hud("playing", "Воспроизведение...")
+            self.hud_overlay.update_hud("playing", tr("hud.playing"))
         elif self.service.is_afk_running:
             mins, secs = divmod(int(self.service.get_inactivity_elapsed()), 60)
-            self.hud_overlay.update_hud("afk", f"Anti-AFK • {mins:02d}:{secs:02d}")
+            self.hud_overlay.update_hud("afk", tr("hud.afk", mins=mins, secs=secs))
         elif self.service.is_autoclicker_running:
-            self.hud_overlay.update_hud("autoclicker", "Автокликер активен")
+            self.hud_overlay.update_hud("autoclicker", tr("hud.autoclicker"))
         else:
-            self.hud_overlay.update_hud("idle", "Roblox Macro • Idle")
+            self.hud_overlay.update_hud("idle", tr("hud.idle"))
 
     def _on_hud_playback_step(self, step_idx: int, cycle: int) -> None:
         if not self.service.app_config.get("hud_overlay", False):
@@ -273,14 +285,14 @@ class RobloxMacroApp(QMainWindow):
         infinite = bool(self.service.macro_settings.get("infinite", False))
         loops = int(self.service.macro_settings.get("loops", 1))
         cyc_txt = f"∞#{cycle}" if infinite else f"{cycle}/{loops}"
-        self.hud_overlay.update_hud("playing", f"Цикл {cyc_txt} • {step_idx + 1}/{total}")
+        self.hud_overlay.update_hud("playing", tr("hud.playing_step", cycle=cyc_txt, step=step_idx + 1, total=total))
 
     def _on_hud_inactivity(self, elapsed: float) -> None:
         if not self.service.app_config.get("hud_overlay", False):
             return
         if self.service.is_afk_running and not self.service.is_playing and not self.service.is_recording:
             mins, secs = divmod(int(elapsed), 60)
-            self.hud_overlay.update_hud("afk", f"Anti-AFK • {mins:02d}:{secs:02d}")
+            self.hud_overlay.update_hud("afk", tr("hud.afk", mins=mins, secs=secs))
 
     def _on_pin_toggled(self, checked: bool) -> None:
         self.service.update_app_setting("always_on_top", checked)
@@ -313,8 +325,8 @@ class RobloxMacroApp(QMainWindow):
         if not self._tray_notified_once:
             self._tray_notified_once = True
             self.tray_icon.showMessage(
-                "Roblox Macro",
-                "Приложение свёрнуто в системный трей.",
+                tr("tray.minimized_title"),
+                tr("tray.minimized_msg"),
                 QSystemTrayIcon.MessageIcon.Information,
                 1800,
             )

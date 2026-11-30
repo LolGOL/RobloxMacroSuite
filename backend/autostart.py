@@ -7,6 +7,8 @@ from pathlib import Path
 import sys
 import winreg
 
+from core.i18n import tr
+
 RUN_KEY_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_RUN_VALUE_NAME = "RobloxMacroSuite"
 
@@ -44,7 +46,7 @@ def set_autostart_enabled(enabled: bool) -> tuple[bool, str]:
                 winreg.KEY_SET_VALUE,
             ) as key:
                 winreg.SetValueEx(key, APP_RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)
-            return True, "Автозапуск с Windows включён"
+            return True, tr("autostart.enabled")
 
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER,
@@ -56,6 +58,6 @@ def set_autostart_enabled(enabled: bool) -> tuple[bool, str]:
                 winreg.DeleteValue(key, APP_RUN_VALUE_NAME)
             except FileNotFoundError:
                 pass
-        return True, "Автозапуск с Windows отключён"
+        return True, tr("autostart.disabled")
     except OSError as exc:
-        return False, f"Ошибка автозапуска: {exc}"
+        return False, tr("autostart.error", err=exc)

@@ -12,6 +12,7 @@ import time
 from typing import Callable
 
 from core import pixel_trigger, roblox_detector, win_input
+from core.i18n import tr
 from core.roblox_detector import RobloxState
 
 logger = logging.getLogger(__name__)
@@ -199,7 +200,7 @@ class ReconnectWatchdog:
         self._thread: threading.Thread | None = None
         self._reconnecting = False
         self._log_watcher = RobloxLogWatcher()
-        self._status_summary: str = "Выключен"
+        self._status_summary: str = tr("wd.off")
         self._last_reconnect_at: str | None = None
 
     @property
@@ -300,15 +301,15 @@ class ReconnectWatchdog:
 
                     if not enabled:
                         banner_streak = 0
-                        self._set_summary("Выключен")
+                        self._set_summary(tr("wd.off"))
                     elif not place_id.isdigit() and not soft_reconnect:
                         banner_streak = 0
-                        self._set_summary("Не задан Place ID")
+                        self._set_summary(tr("wd.no_place_id"))
                     else:
                         if self._last_reconnect_at:
-                            self._set_summary(f"Мониторинг · реконнект {self._last_reconnect_at}")
+                            self._set_summary(tr("wd.monitoring_last", stamp=self._last_reconnect_at))
                         else:
-                            self._set_summary("Мониторинг (логи + экран)")
+                            self._set_summary(tr("wd.monitoring"))
 
                         if (time.monotonic() - last_reconnect_ts) >= 10.0:
                             state = roblox_detector.get_roblox_state()
@@ -318,14 +319,14 @@ class ReconnectWatchdog:
                             log_reason = self._log_watcher.poll_disconnect_reason()
                             if state == RobloxState.NOT_RUNNING:
                                 if place_id.isdigit():
-                                    reason = "процесс Roblox закрыт"
+                                    reason = tr("wd.reason_closed")
                             elif log_reason is not None:
                                 reason = log_reason
                                 allow_soft = True
                             elif is_disconnect_banner_visible():
                                 banner_streak += 1
                                 if banner_streak >= 2:
-                                    reason = "обнаружена плашка дисконнекта"
+                                    reason = tr("wd.reason_banner")
                                     allow_soft = True
                             else:
                                 banner_streak = 0
@@ -356,30 +357,30 @@ class ReconnectWatchdog:
             load_delay = max(3.0, float(cfg.get("load_delay_sec", 15.0)))
             soft_reconnect = bool(cfg.get("soft_reconnect", True))
 
-            self._set_summary(f"Реконнект: {reason}")
-            self._emit_status(f"Watchdog: {reason}, переподключение...")
-            self._emit_toast(f"Переподключение ({reason})...", "warning")
+            self._set_summary(tr("wd.reconnecting", reason=reason))
+            self._emit_status(tr("wd.status_reconnecting", reason=reason))
+            self._emit_toast(tr("wd.toast_reconnecting", reason=reason), "warning")
 
             if self.on_before_relaunch is not None:
                 self.on_before_relaunch()
 
             if allow_soft and soft_reconnect:
-                self._emit_status("Watchdog: попытка мягкого клика «Reconnect»...")
+                self._emit_status(tr("wd.status_soft"))
                 if self._try_soft_reconnect_click():
                     self._log_watcher.reset()
                     stamp = datetime.now().strftime("%H:%M:%S")
                     with self._lock:
                         self._last_reconnect_at = stamp
-                    self._set_summary(f"Мониторинг · мягкий реконнект {stamp}")
+                    self._set_summary(tr("wd.soft_done", stamp=stamp))
                     if self.on_reconnected is not None:
                         self.on_reconnected()
-                    self._emit_status("Watchdog: мягкий реконнект выполнен.")
-                    self._emit_toast("Переподключение (Reconnect) выполнено", "success")
+                    self._emit_status(tr("wd.status_soft_done"))
+                    self._emit_toast(tr("wd.toast_soft_done"), "success")
                     return
                 if not place_id.isdigit():
-                    self._set_summary("Мягкий клик не сработал, нет Place ID")
-                    self._emit_status("Watchdog: мягкий клик не помог, укажите Place ID для перезапуска.")
-                    self._emit_toast("Укажите Place ID для полного перезапуска", "warning")
+                    self._set_summary(tr("wd.soft_fail_no_id"))
+                    self._emit_status(tr("wd.status_soft_fail"))
+                    self._emit_toast(tr("wd.toast_need_id"), "warning")
                     return
 
             if not place_id.isdigit():
@@ -391,7 +392,7 @@ class ReconnectWatchdog:
                 return
 
             os.startfile(url)
-            self._emit_status(f"Watchdog: запуск Place {place_id}...")
+            self._emit_status(tr("wd.status_launch", place_id=place_id))
 
             # Wait up to 45s for Roblox process and window
             deadline = time.monotonic() + 45.0
@@ -407,15 +408,15 @@ class ReconnectWatchdog:
                     return
 
             if not window_found:
-                self._set_summary("Ошибка: окно Roblox не появилось")
-                self._emit_status("Watchdog: не удалось дождаться окна Roblox.")
-                self._emit_toast("Watchdog: окно Roblox не появилось", "error")
+                self._set_summary(tr("wd.err_no_window"))
+                self._emit_status(tr("wd.status_no_window"))
+                self._emit_toast(tr("wd.toast_no_window"), "error")
                 return
 
             # Wait for game loading delay
             remaining = load_delay
             while remaining > 0 and not self._stop_event.is_set():
-                self._emit_status(f"Watchdog: ожидание загрузки игры ({int(round(remaining))} с)...")
+                self._emit_status(tr("wd.status_loading", secs=int(round(remaining))))
                 chunk = min(1.0, remaining)
                 if self._stop_event.wait(chunk):
                     return
@@ -428,15 +429,15 @@ class ReconnectWatchdog:
             stamp = datetime.now().strftime("%H:%M:%S")
             with self._lock:
                 self._last_reconnect_at = stamp
-            self._set_summary(f"Мониторинг · реконнект {stamp}")
+            self._set_summary(tr("wd.monitoring_last", stamp=stamp))
             if self.on_reconnected is not None:
                 self.on_reconnected()
-            self._emit_status("Watchdog: переподключение завершено.")
-            self._emit_toast("Переподключение к серверу завершено", "success")
+            self._emit_status(tr("wd.status_done"))
+            self._emit_toast(tr("wd.toast_done"), "success")
         except Exception as exc:
             logger.exception("Watchdog reconnect error: %s", exc)
-            self._set_summary(f"Ошибка: {exc}")
-            self._emit_status(f"Watchdog ошибка: {exc}")
-            self._emit_toast(f"Ошибка реконнекта: {exc}", "error")
+            self._set_summary(tr("wd.err", err=exc))
+            self._emit_status(tr("wd.status_err", err=exc))
+            self._emit_toast(tr("wd.toast_err", err=exc), "error")
         finally:
             self._reconnecting = False

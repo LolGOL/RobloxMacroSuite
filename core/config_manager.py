@@ -35,6 +35,7 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
     "autostart": False,
     "hud_overlay": False,
     "last_profile": None,
+    "language": None,
 }
 
 DEFAULT_RECONNECT_CONFIG: dict[str, Any] = {
@@ -141,6 +142,13 @@ class ConfigManager:
         if "last_profile" in raw:
             lp = raw.get("last_profile")
             cfg["last_profile"] = str(lp).strip() if isinstance(lp, str) and lp.strip() else None
+        if "language" in raw:
+            lang = raw.get("language")
+            if isinstance(lang, str):
+                norm_lang = lang.strip().lower()
+                cfg["language"] = norm_lang if norm_lang in ("ru", "en") else None
+            else:
+                cfg["language"] = None
         return cfg
 
     @staticmethod
