@@ -134,24 +134,38 @@ _MODIFIER_VARIANTS: dict[str, set[str]] = {
 }
 
 
+def _format_window_rel_coords(step: dict[str, Any]) -> str:
+    rx = float(step.get("rel_x", 0.0)) * 100.0
+    ry = float(step.get("rel_y", 0.0)) * 100.0
+    return f"{rx:.1f}%, {ry:.1f}% {tr('step.coord_win_tag')}"
+
+
 def format_step_params(step: dict[str, Any]) -> str:
     """Format macro step parameters into a compact readable string."""
     stype = step.get("type", "")
+    is_win_rel = roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL
     if stype in ("key_down", "key_up"):
         key = str(step.get("key", "?")).upper()
         scan = step.get("scan_code", 0)
         return f"{key} (0x{int(scan):02X})"
     if stype == "mouse_move":
+        if is_win_rel:
+            return _format_window_rel_coords(step)
         return f"X={step.get('x', 0)}, Y={step.get('y', 0)}"
     if stype == "mouse_move_rel":
         return f"dX={step.get('dx', 0)}, dY={step.get('dy', 0)}"
     if stype in ("mouse_down", "mouse_up"):
         btn = str(step.get("button", "left")).upper()
+        if is_win_rel:
+            return f"{btn} ({_format_window_rel_coords(step)})"
         if step.get("x") is None or step.get("y") is None:
             return btn
         return f"{btn} ({step.get('x', 0)}, {step.get('y', 0)})"
     if stype == "mouse_scroll":
-        return f"dx={step.get('dx', 0)}, dy={step.get('dy', 0)}"
+        base = f"dx={step.get('dx', 0)}, dy={step.get('dy', 0)}"
+        if is_win_rel:
+            return f"{base} ({_format_window_rel_coords(step)})"
+        return base
     if stype == "wait":
         unit = tr("afk.sec_suffix").strip()
         return f"{float(step.get('delay', 0.0)):.3f} {unit}"
@@ -161,8 +175,35 @@ def format_step_params(step: dict[str, Any]) -> str:
         tol = int(step.get("tolerance", 15))
         tout = float(step.get("timeout_sec", 10.0))
         unit = tr("afk.sec_suffix").strip()
-        return f"({step.get('x', 0)},{step.get('y', 0)}) RGB({rgb[0]},{rgb[1]},{rgb[2]}) {cond}±{tol} [{tout:g}{unit}]"
+        coords = (
+            _format_window_rel_coords(step)
+            if is_win_rel
+            else f"{step.get('x', 0)},{step.get('y', 0)}"
+        )
+        return f"({coords}) RGB({rgb[0]},{rgb[1]},{rgb[2]}) {cond}±{tol} [{tout:g}{unit}]"
     return str(step)
+
+
+def format_step_tooltip(step: dict[str, Any]) -> str:
+    """Return descriptive tooltip showing coordinate mode and fallback/screen coordinates."""
+    stype = step.get("type", "")
+    if stype not in ("mouse_move", "mouse_down", "mouse_up", "mouse_scroll", "wait_pixel"):
+        return ""
+    if roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL:
+        rx = float(step.get("rel_x", 0.0)) * 100.0
+        ry = float(step.get("rel_y", 0.0)) * 100.0
+        fx = step.get("x")
+        fy = step.get("y")
+        return tr(
+            "step.coord_win_tip",
+            rx=rx,
+            ry=ry,
+            x="-" if fx is None else fx,
+            y="-" if fy is None else fy,
+        )
+    if step.get("x") is None or step.get("y") is None:
+        return ""
+    return tr("step.coord_abs_tip", x=step.get("x", 0), y=step.get("y", 0))
 
 
 @dataclass
@@ -782,21 +823,39 @@ class MacroSuiteService:
             self._emit_state_changed()
         return changed
 
+    @staticmethod
+    def _prune_step_xy(step: dict[str, Any]) -> tuple[int, int] | None:
+        if step.get("x") is not None and step.get("y") is not None:
+            return int(step["x"]), int(step["y"])
+        if roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL:
+            return (
+                int(round(float(step.get("rel_x", 0.0)) * 1920)),
+                int(round(float(step.get("rel_y", 0.0)) * 1080)),
+            )
+        return None
+
     def prune_mouse_moves(self, min_distance: int = 8) -> int:
         """Remove redundant mouse_move steps closer than min_distance, preserving total timing."""
         if self.is_recording or self.is_playing or not self.steps:
             return 0
         kept: list[dict[str, Any]] = []
         last_xy: tuple[int, int] | None = None
+        last_mode: str | None = None
         carry_delay = 0.0
         removed = 0
 
         for step in self.steps:
             stype = step.get("type")
+            cur_mode = roblox_detector.get_step_coord_mode(step)
             if stype == "mouse_move":
-                x = int(step.get("x", 0))
-                y = int(step.get("y", 0))
-                if last_xy is not None and abs(x - last_xy[0]) < min_distance and abs(y - last_xy[1]) < min_distance:
+                cur_xy = self._prune_step_xy(step)
+                if (
+                    cur_xy is not None
+                    and last_xy is not None
+                    and last_mode == cur_mode
+                    and abs(cur_xy[0] - last_xy[0]) < min_distance
+                    and abs(cur_xy[1] - last_xy[1]) < min_distance
+                ):
                     carry_delay += float(step.get("delay", 0.0))
                     removed += 1
                     continue
@@ -805,15 +864,19 @@ class MacroSuiteService:
                     new_step["delay"] = round(float(new_step.get("delay", 0.0)) + carry_delay, 4)
                     carry_delay = 0.0
                 kept.append(new_step)
-                last_xy = (x, y)
+                last_xy = cur_xy
+                last_mode = cur_mode
             else:
                 new_step = dict(step)
                 if carry_delay > 0:
                     new_step["delay"] = round(float(new_step.get("delay", 0.0)) + carry_delay, 4)
                     carry_delay = 0.0
                 kept.append(new_step)
-                if stype in ("mouse_down", "mouse_up") and step.get("x") is not None and step.get("y") is not None:
-                    last_xy = (int(step["x"]), int(step["y"]))
+                if stype in ("mouse_down", "mouse_up"):
+                    xy = self._prune_step_xy(step)
+                    if xy is not None:
+                        last_xy = xy
+                        last_mode = cur_mode
 
         if removed > 0:
             self.steps = kept

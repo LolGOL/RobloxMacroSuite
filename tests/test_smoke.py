@@ -1042,6 +1042,275 @@ class SmokeTests(unittest.TestCase):
                 win.quit_application()
                 app.processEvents()
 
+    def test_window_client_rect_and_relative_coordinate_conversion(self) -> None:
+        from core import roblox_detector
+
+        def fake_get_client_rect(_hwnd: int, rect_ptr: object) -> int:
+            rect = ctypes.cast(rect_ptr, ctypes.POINTER(roblox_detector.RECT)).contents
+            rect.left = 0
+            rect.top = 0
+            rect.right = 1920
+            rect.bottom = 1080
+            return 1
+
+        def fake_client_to_screen(_hwnd: int, pt_ptr: object) -> int:
+            pt = ctypes.cast(pt_ptr, ctypes.POINTER(ctypes.wintypes.POINT)).contents
+            pt.x += 100
+            pt.y += 50
+            return 1
+
+        with (
+            mock.patch.object(roblox_detector, "find_roblox_window", return_value=12345),
+            mock.patch.object(roblox_detector.user32, "IsIconic", return_value=0),
+            mock.patch.object(roblox_detector.user32, "GetClientRect", side_effect=fake_get_client_rect),
+            mock.patch.object(roblox_detector.user32, "ClientToScreen", side_effect=fake_client_to_screen),
+        ):
+            self.assertEqual(roblox_detector.get_roblox_client_rect(), (100, 50, 2020, 1130))
+
+        with (
+            mock.patch.object(roblox_detector, "find_roblox_window", return_value=12345),
+            mock.patch.object(roblox_detector.user32, "IsIconic", return_value=1),
+        ):
+            self.assertIsNone(roblox_detector.get_roblox_client_rect())
+
+        # Round-trip & cross-resolution scaling: 1920x1080 -> shifted 1280x720
+        rect_1080p = (0, 0, 1920, 1080)
+        rect_720p_shifted = (200, 120, 1480, 840)
+
+        rel_center = roblox_detector.screen_to_window_rel(960, 540, rect_1080p)
+        self.assertEqual(rel_center, (0.5, 0.5))
+        self.assertEqual(roblox_detector.window_rel_to_screen(*rel_center, rect_720p_shifted), (840, 480))
+
+        rel_quarter = roblox_detector.screen_to_window_rel(480, 270, rect_1080p)
+        self.assertEqual(rel_quarter, (0.25, 0.25))
+        self.assertEqual(roblox_detector.window_rel_to_screen(*rel_quarter, rect_720p_shifted), (520, 300))
+
+        rel_custom = roblox_detector.screen_to_window_rel(1000, 600, rect_1080p)
+        self.assertEqual(rel_custom, (round(1000 / 1920, 5), round(600 / 1080, 5)))
+        self.assertEqual(roblox_detector.window_rel_to_screen(*rel_custom, rect_1080p), (1000, 600))
+        self.assertEqual(roblox_detector.window_rel_to_screen(*rel_custom, rect_720p_shifted), (867, 520))
+
+        with self.assertRaises(ValueError):
+            roblox_detector.screen_to_window_rel(10, 10, (0, 0, 0, 100))
+        with self.assertRaises(ValueError):
+            roblox_detector.window_rel_to_screen(0.5, 0.5, (10, 10, 10, 10))
+
+    def test_recorder_and_legacy_profile_coord_mode_compatibility(self) -> None:
+        import json
+        from backend.service import format_step_params
+        from core import roblox_detector
+        from core.player import MacroPlayer
+        from core.profile_manager import ProfileManager
+        from core.recorder import MacroRecorder
+
+        rec = MacroRecorder(move_sample_interval=0.0, move_min_distance=4, relative_mouse_mode=False)
+        with rec._lock:
+            rec._recording = True
+
+        from pynput import mouse as pynput_mouse
+
+        with mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(100, 50, 1100, 850)):
+            rec._on_mouse_move(600, 450)  # inside: (0.5, 0.5)
+            rec._on_mouse_move(50, 20)    # outside client area
+            rec._on_mouse_click(350, 250, pynput_mouse.Button.left, True)
+            rec._on_mouse_scroll(350, 250, 0, -1)
+
+        steps = rec.stop()
+        in_move = steps[0]
+        self.assertEqual(in_move["coord_mode"], "window_rel")
+        self.assertEqual((in_move["rel_x"], in_move["rel_y"]), (0.5, 0.5))
+        self.assertEqual((in_move["x"], in_move["y"]), (600, 450))
+        self.assertIn("[Win]", format_step_params(in_move))
+
+        out_move = steps[1]
+        self.assertEqual(out_move["coord_mode"], "screen_abs")
+        self.assertEqual((out_move["x"], out_move["y"]), (50, 20))
+        self.assertNotIn("rel_x", out_move)
+
+        in_click = steps[2]
+        self.assertEqual(in_click["coord_mode"], "window_rel")
+        self.assertEqual((in_click["rel_x"], in_click["rel_y"]), (0.25, 0.25))
+        self.assertIn("[Win]", format_step_params(in_click))
+
+        in_scroll = steps[3]
+        self.assertEqual(in_scroll["coord_mode"], "window_rel")
+        self.assertIn("[Win]", format_step_params(in_scroll))
+
+        # Backward compatibility with v1.3.0 JSON profile lacking coord_mode
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            pm = ProfileManager(Path(tmp_dir) / "profiles")
+            legacy_payload = {
+                "name": "legacy_v130",
+                "version": 1,
+                "settings": {"loops": 1, "speed": 1.0},
+                "steps": [
+                    {"type": "mouse_move", "x": 420, "y": 310, "delay": 0.05},
+                    {"type": "mouse_down", "button": "left", "x": 420, "y": 310, "delay": 0.05},
+                    {"type": "wait_pixel", "x": 15, "y": 25, "rgb": [10, 20, 30], "delay": 0.0},
+                ],
+            }
+            (pm.profiles_dir / "legacy_v130.json").write_text(json.dumps(legacy_payload), encoding="utf-8")
+            loaded = pm.load_profile("legacy_v130")
+            for st in loaded["steps"]:
+                self.assertEqual(roblox_detector.get_step_coord_mode(st), "screen_abs")
+                self.assertEqual(pm.get_step_coord_mode(st), "screen_abs")
+                self.assertNotIn("[Win]", format_step_params(st))
+
+            calls: list[tuple[str, object]] = []
+            player = MacroPlayer()
+            with (
+                mock.patch("core.win_input.move_mouse", side_effect=lambda x, y: calls.append(("move", (x, y))) or True),
+                mock.patch("core.win_input.mouse_down", side_effect=lambda b, x=None, y=None: calls.append(("down", (b, x, y))) or True),
+                mock.patch("core.pixel_trigger.get_pixel_rgb", return_value=(10, 20, 30)),
+            ):
+                player.start(steps=loaded["steps"], loops=1, randomize_timing=False, require_roblox=False, smooth_mouse=False)
+                if player._thread is not None:
+                    player._thread.join(timeout=2.0)
+            self.assertEqual(calls, [("move", (420, 310)), ("down", ("left", 420, 310))])
+
+    def test_player_window_rel_recalculation_and_fallback(self) -> None:
+        from core.player import MacroPlayer
+
+        bezier_targets: list[tuple[int, int]] = []
+        click_calls: list[tuple[str, object, object]] = []
+        statuses: list[str] = []
+
+        player = MacroPlayer(on_status=statuses.append)
+        steps = [
+            {
+                "type": "mouse_move",
+                "coord_mode": "window_rel",
+                "rel_x": 0.5,
+                "rel_y": 0.5,
+                "x": 960,
+                "y": 540,
+                "delay": 0.25,
+            },
+            {
+                "type": "mouse_down",
+                "button": "left",
+                "coord_mode": "window_rel",
+                "rel_x": 0.25,
+                "rel_y": 0.75,
+                "x": 480,
+                "y": 810,
+                "delay": 0.25,
+            },
+        ]
+
+        # Roblox window moved & resized to 1280x720 at (200, 100)
+        with (
+            mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(200, 100, 1480, 820)),
+            mock.patch("core.win_input.get_cursor_pos", return_value=(0, 0)),
+            mock.patch(
+                "core.win_input.move_mouse_bezier",
+                side_effect=lambda x, y, _dur, **_kw: bezier_targets.append((x, y)) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_down",
+                side_effect=lambda btn, x=None, y=None: click_calls.append((btn, x, y)) or True,
+            ),
+            mock.patch("core.win_input.mouse_up", return_value=True),
+        ):
+            self.assertTrue(
+                player.start(steps=steps, loops=1, randomize_timing=False, require_roblox=False, smooth_mouse=True)
+            )
+            if player._thread is not None:
+                player._thread.join(timeout=3.0)
+
+        self.assertEqual(bezier_targets, [(840, 460), (520, 640)])
+        self.assertEqual(click_calls, [("left", None, None)])
+
+        # Fallback to stored (x, y) with warning status when window unavailable and require_roblox=False
+        direct_moves: list[tuple[int, int]] = []
+        statuses.clear()
+        with (
+            mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=None),
+            mock.patch("core.win_input.move_mouse", side_effect=lambda x, y: direct_moves.append((x, y)) or True),
+            mock.patch("core.win_input.mouse_down", return_value=True),
+            mock.patch("core.win_input.mouse_up", return_value=True),
+        ):
+            self.assertTrue(
+                player.start(steps=steps, loops=1, randomize_timing=False, require_roblox=False, smooth_mouse=False)
+            )
+            if player._thread is not None:
+                player._thread.join(timeout=2.0)
+
+        self.assertEqual(direct_moves, [(960, 540)])
+        self.assertTrue(any("960" in msg and "540" in msg for msg in statuses))
+
+        # Pause when require_roblox=True and window rect unavailable, then resume when available
+        paused_targets: list[tuple[int, int]] = []
+        statuses.clear()
+        rect_seq = [None, None, (100, 100, 500, 500)]
+
+        def next_rect() -> tuple[int, int, int, int] | None:
+            return rect_seq.pop(0) if rect_seq else (100, 100, 500, 500)
+
+        with (
+            mock.patch("core.win_input.is_roblox_active", return_value=True),
+            mock.patch("core.roblox_detector.get_roblox_client_rect", side_effect=next_rect),
+            mock.patch("core.win_input.move_mouse", side_effect=lambda x, y: paused_targets.append((x, y)) or True),
+        ):
+            self.assertTrue(
+                player.start(
+                    steps=[steps[0]],
+                    loops=1,
+                    randomize_timing=False,
+                    require_roblox=True,
+                    smooth_mouse=False,
+                )
+            )
+            if player._thread is not None:
+                player._thread.join(timeout=3.0)
+        self.assertEqual(paused_targets, [(300, 300)])
+
+    def test_manual_step_overlay_eyedropper_and_coord_edit(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication, QWidget
+        from ui.widgets import ManualStepOverlay
+
+        _app = QApplication.instance() or QApplication([])
+        host = QWidget()
+        host.resize(400, 560)
+        overlay = ManualStepOverlay(host)
+        submitted: list[list[dict[str, object]]] = []
+
+        # Eyedropper inside Roblox window -> window_rel
+        overlay.open_dialog(lambda st: submitted.append(st))
+        overlay._type_combo.setCurrentIndex(overlay._type_combo.findData("wait_pixel"))
+        with mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(100, 50, 1100, 850)):
+            overlay._on_pixel_picked(600, 450, 10, 20, 30)
+            self.assertEqual(overlay._px_mode_combo.currentData(), "window_rel")
+            self.assertAlmostEqual(overlay._px_rel_x_spin.value(), 50.0, places=3)
+            self.assertAlmostEqual(overlay._px_rel_y_spin.value(), 50.0, places=3)
+            overlay._accept()
+
+        self.assertEqual(len(submitted), 1)
+        px_step = submitted[0][0]
+        self.assertEqual(px_step["type"], "wait_pixel")
+        self.assertEqual(px_step["coord_mode"], "window_rel")
+        self.assertEqual((px_step["rel_x"], px_step["rel_y"]), (0.5, 0.5))
+        self.assertEqual((px_step["x"], px_step["y"]), (600, 450))
+
+        # Editing a window_rel mouse_move step recalculates fallback x, y when window present
+        submitted.clear()
+        overlay.open_edit_dialog(
+            {"type": "mouse_move", "coord_mode": "window_rel", "rel_x": 0.5, "rel_y": 0.5, "x": 600, "y": 450, "delay": 0.2},
+            lambda st: submitted.append(st),
+        )
+        overlay._rel_x_spin.setValue(25.0)
+        overlay._rel_y_spin.setValue(75.0)
+        with mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(0, 0, 1280, 720)):
+            overlay._accept()
+
+        edited = submitted[0][0]
+        self.assertEqual(edited["coord_mode"], "window_rel")
+        self.assertEqual((edited["rel_x"], edited["rel_y"]), (0.25, 0.75))
+        self.assertEqual((edited["x"], edited["y"]), (320, 540))
+        overlay.close_overlay()
+        host.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

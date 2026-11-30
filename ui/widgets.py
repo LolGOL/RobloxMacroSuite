@@ -1394,12 +1394,18 @@ class PixelPickerOverlay(QFrame):
         self._timer.setInterval(30)
         self._timer.timeout.connect(self._poll)
         self._armed = False
+        self._tick_count = 0
+        self._cached_client_rect: tuple[int, int, int, int] | None = None
 
     def retranslate_ui(self, _lang: str | None = None) -> None:
         self._hint_lbl.setText(tr("picker.hint"))
 
     def start_picking(self) -> None:
+        from core import roblox_detector
+
         self._armed = False
+        self._tick_count = 0
+        self._cached_client_rect = roblox_detector.get_roblox_client_rect()
         self.adjustSize()
         self.show()
         self.raise_()
@@ -1410,7 +1416,7 @@ class PixelPickerOverlay(QFrame):
         self.hide()
 
     def _poll(self) -> None:
-        from core import pixel_trigger, win_input
+        from core import pixel_trigger, roblox_detector, win_input
 
         lmb_down = bool(win_input.user32.GetAsyncKeyState(0x01) & 0x8000)
         space_down = bool(win_input.user32.GetAsyncKeyState(0x20) & 0x8000)
@@ -1428,6 +1434,10 @@ class PixelPickerOverlay(QFrame):
             return
 
         x, y = win_input.get_cursor_pos()
+        if self._tick_count % 5 == 0:
+            self._cached_client_rect = roblox_detector.get_roblox_client_rect()
+        self._tick_count += 1
+
         try:
             r, g, b = pixel_trigger.get_pixel_rgb(x, y)
         except Exception:
@@ -1436,7 +1446,13 @@ class PixelPickerOverlay(QFrame):
         self._swatch.setStyleSheet(
             f"background-color: rgb({r}, {g}, {b}); border: 1px solid {TOKENS.ink_primary}; border-radius: 1px;"
         )
-        self._coord_lbl.setText(f"X: {x}  Y: {y}  |  RGB({r}, {g}, {b})")
+        rect = self._cached_client_rect
+        if rect is not None and roblox_detector.is_point_in_rect(x, y, rect):
+            rx, ry = roblox_detector.screen_to_window_rel(x, y, rect)
+            coord_txt = f"X: {x}  Y: {y} ({rx * 100:.1f}%, {ry * 100:.1f}% {tr('step.coord_win_tag')})"
+        else:
+            coord_txt = f"X: {x}  Y: {y}"
+        self._coord_lbl.setText(f"{coord_txt}  |  RGB({r}, {g}, {b})")
         self.adjustSize()
 
         cursor_pos = self._logical_cursor_pos()
@@ -1506,24 +1522,40 @@ class ManualStepOverlay(QFrame):
 
         # Click / mouse input
         self._click_row = QWidget(card)
-        click_lay = QHBoxLayout(self._click_row)
-        click_lay.setContentsMargins(0, 0, 0, 0)
-        click_lay.setSpacing(5)
+        click_outer = QVBoxLayout(self._click_row)
+        click_outer.setContentsMargins(0, 0, 0, 0)
+        click_outer.setSpacing(5)
+
+        click_top = QHBoxLayout()
+        click_top.setSpacing(5)
         self._btn_combo = QComboBox(self._click_row)
         self._btn_combo.addItems(["left", "right", "middle", "x1", "x2"])
-        click_lay.addWidget(self._btn_combo)
-        self._x_spin = QSpinBox(self._click_row)
-        self._x_spin.setRange(-10000, 10000)
-        self._x_spin.setPrefix("X:")
-        self._x_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self._x_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        click_lay.addWidget(self._x_spin, 1)
-        self._y_spin = QSpinBox(self._click_row)
-        self._y_spin.setRange(-10000, 10000)
-        self._y_spin.setPrefix("Y:")
-        self._y_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self._y_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        click_lay.addWidget(self._y_spin, 1)
+        click_top.addWidget(self._btn_combo)
+        self._click_mode_combo = self._make_coord_mode_combo(self._click_row)
+        click_top.addWidget(self._click_mode_combo, 1)
+        click_outer.addLayout(click_top)
+
+        click_xy = QHBoxLayout()
+        click_xy.setSpacing(5)
+        self._x_spin = self._make_abs_spin("X:", self._click_row)
+        self._y_spin = self._make_abs_spin("Y:", self._click_row)
+        self._rel_x_spin = self._make_rel_spin("X:", self._click_row)
+        self._rel_y_spin = self._make_rel_spin("Y:", self._click_row)
+        click_xy.addWidget(self._x_spin, 1)
+        click_xy.addWidget(self._y_spin, 1)
+        click_xy.addWidget(self._rel_x_spin, 1)
+        click_xy.addWidget(self._rel_y_spin, 1)
+        click_outer.addLayout(click_xy)
+        self._click_mode_combo.currentIndexChanged.connect(
+            lambda: self._on_coord_mode_changed(
+                self._click_mode_combo,
+                self._x_spin,
+                self._y_spin,
+                self._rel_x_spin,
+                self._rel_y_spin,
+                convert=True,
+            )
+        )
         lay.addWidget(self._click_row)
 
         # Wait Pixel input
@@ -1548,21 +1580,30 @@ class ManualStepOverlay(QFrame):
         pick_row.addWidget(self._px_swatch)
         px_lay.addLayout(pick_row)
 
+        self._px_mode_combo = self._make_coord_mode_combo(self._pixel_box)
+        px_lay.addWidget(self._px_mode_combo)
+
         xy_row = QHBoxLayout()
         xy_row.setSpacing(5)
-        self._px_x_spin = QSpinBox(self._pixel_box)
-        self._px_x_spin.setRange(-10000, 10000)
-        self._px_x_spin.setPrefix("X:")
-        self._px_x_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self._px_x_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._px_x_spin = self._make_abs_spin("X:", self._pixel_box)
+        self._px_y_spin = self._make_abs_spin("Y:", self._pixel_box)
+        self._px_rel_x_spin = self._make_rel_spin("X:", self._pixel_box)
+        self._px_rel_y_spin = self._make_rel_spin("Y:", self._pixel_box)
         xy_row.addWidget(self._px_x_spin, 1)
-        self._px_y_spin = QSpinBox(self._pixel_box)
-        self._px_y_spin.setRange(-10000, 10000)
-        self._px_y_spin.setPrefix("Y:")
-        self._px_y_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self._px_y_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
         xy_row.addWidget(self._px_y_spin, 1)
+        xy_row.addWidget(self._px_rel_x_spin, 1)
+        xy_row.addWidget(self._px_rel_y_spin, 1)
         px_lay.addLayout(xy_row)
+        self._px_mode_combo.currentIndexChanged.connect(
+            lambda: self._on_coord_mode_changed(
+                self._px_mode_combo,
+                self._px_x_spin,
+                self._px_y_spin,
+                self._px_rel_x_spin,
+                self._px_rel_y_spin,
+                convert=True,
+            )
+        )
 
         rgb_row = QHBoxLayout()
         rgb_row.setSpacing(4)
@@ -1668,6 +1709,8 @@ class ManualStepOverlay(QFrame):
         self._ok_btn.setText(tr("modal.save") if is_edit else tr("modal.add"))
         with (
             QSignalBlocker(self._type_combo),
+            QSignalBlocker(self._click_mode_combo),
+            QSignalBlocker(self._px_mode_combo),
             QSignalBlocker(self._px_cond_combo),
             QSignalBlocker(self._px_ontimeout_combo),
             QSignalBlocker(self._px_timeout_spin),
@@ -1676,6 +1719,10 @@ class ManualStepOverlay(QFrame):
             self._type_combo.setItemText(1, tr("step_dlg.type_key"))
             self._type_combo.setItemText(2, tr("step_dlg.type_click"))
             self._type_combo.setItemText(3, tr("step_dlg.type_wait_pixel"))
+            for combo in (self._click_mode_combo, self._px_mode_combo):
+                combo.setItemText(0, tr("step_dlg.coord_screen"))
+                combo.setItemText(1, tr("step_dlg.coord_window"))
+                combo.setToolTip(tr("step_dlg.coord_mode_tip"))
             self._px_cond_combo.setItemText(0, tr("step_dlg.cond_match"))
             self._px_cond_combo.setItemText(1, tr("step_dlg.cond_mismatch"))
             self._px_timeout_spin.setSuffix(tr("afk.sec_suffix"))
@@ -1686,6 +1733,131 @@ class ManualStepOverlay(QFrame):
         self._pick_btn.setText(tr("step_dlg.pick_btn"))
         self._delay_lbl.setText(tr("step_dlg.delay_lbl"))
         self._cancel_btn.setText(tr("modal.cancel"))
+
+    @staticmethod
+    def _make_coord_mode_combo(parent: QWidget) -> QComboBox:
+        from core.roblox_detector import COORD_MODE_SCREEN_ABS, COORD_MODE_WINDOW_REL
+
+        combo = QComboBox(parent)
+        combo.addItem(tr("step_dlg.coord_screen"), COORD_MODE_SCREEN_ABS)
+        combo.addItem(tr("step_dlg.coord_window"), COORD_MODE_WINDOW_REL)
+        combo.setToolTip(tr("step_dlg.coord_mode_tip"))
+        return combo
+
+    @staticmethod
+    def _make_abs_spin(prefix: str, parent: QWidget) -> QSpinBox:
+        spin = QSpinBox(parent)
+        spin.setRange(-10000, 10000)
+        spin.setPrefix(prefix)
+        spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        return spin
+
+    @staticmethod
+    def _make_rel_spin(prefix: str, parent: QWidget) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox(parent)
+        spin.setRange(0.0, 100.0)
+        spin.setDecimals(3)
+        spin.setSingleStep(0.5)
+        spin.setPrefix(prefix)
+        spin.setSuffix("%")
+        spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        spin.hide()
+        return spin
+
+    @staticmethod
+    def _on_coord_mode_changed(
+        mode_combo: QComboBox,
+        x_spin: QSpinBox,
+        y_spin: QSpinBox,
+        rel_x_spin: QDoubleSpinBox,
+        rel_y_spin: QDoubleSpinBox,
+        *,
+        convert: bool,
+    ) -> None:
+        from core import roblox_detector
+
+        is_rel = mode_combo.currentData() == roblox_detector.COORD_MODE_WINDOW_REL
+        x_spin.setVisible(not is_rel)
+        y_spin.setVisible(not is_rel)
+        rel_x_spin.setVisible(is_rel)
+        rel_y_spin.setVisible(is_rel)
+        if not convert:
+            return
+        client_rect = roblox_detector.get_roblox_client_rect()
+        if client_rect is None:
+            return
+        if is_rel:
+            rx, ry = roblox_detector.screen_to_window_rel(x_spin.value(), y_spin.value(), client_rect)
+            rel_x_spin.setValue(rx * 100.0)
+            rel_y_spin.setValue(ry * 100.0)
+        else:
+            px, py = roblox_detector.window_rel_to_screen(
+                rel_x_spin.value() / 100.0,
+                rel_y_spin.value() / 100.0,
+                client_rect,
+            )
+            x_spin.setValue(px)
+            y_spin.setValue(py)
+
+    @staticmethod
+    def _populate_coord_widgets(
+        step: dict[str, object],
+        mode_combo: QComboBox,
+        x_spin: QSpinBox,
+        y_spin: QSpinBox,
+        rel_x_spin: QDoubleSpinBox,
+        rel_y_spin: QDoubleSpinBox,
+    ) -> None:
+        from core import roblox_detector
+
+        mode = roblox_detector.get_step_coord_mode(step)  # type: ignore[arg-type]
+        x_spin.setValue(int(step.get("x", 0) or 0))
+        y_spin.setValue(int(step.get("y", 0) or 0))
+        if mode == roblox_detector.COORD_MODE_WINDOW_REL:
+            rel_x_spin.setValue(float(step.get("rel_x", 0.0) or 0.0) * 100.0)
+            rel_y_spin.setValue(float(step.get("rel_y", 0.0) or 0.0) * 100.0)
+        else:
+            rel_x_spin.setValue(0.0)
+            rel_y_spin.setValue(0.0)
+        with QSignalBlocker(mode_combo):
+            idx = mode_combo.findData(mode)
+            mode_combo.setCurrentIndex(max(0, idx))
+        ManualStepOverlay._on_coord_mode_changed(
+            mode_combo, x_spin, y_spin, rel_x_spin, rel_y_spin, convert=False
+        )
+
+    @staticmethod
+    def _collect_coord_fields(
+        mode_combo: QComboBox,
+        x_spin: QSpinBox,
+        y_spin: QSpinBox,
+        rel_x_spin: QDoubleSpinBox,
+        rel_y_spin: QDoubleSpinBox,
+    ) -> dict[str, object]:
+        from core import roblox_detector
+
+        if mode_combo.currentData() == roblox_detector.COORD_MODE_WINDOW_REL:
+            rel_x = round(max(0.0, min(1.0, rel_x_spin.value() / 100.0)), 5)
+            rel_y = round(max(0.0, min(1.0, rel_y_spin.value() / 100.0)), 5)
+            client_rect = roblox_detector.get_roblox_client_rect()
+            if client_rect is not None:
+                fx, fy = roblox_detector.window_rel_to_screen(rel_x, rel_y, client_rect)
+            else:
+                fx, fy = int(x_spin.value()), int(y_spin.value())
+            return {
+                "coord_mode": roblox_detector.COORD_MODE_WINDOW_REL,
+                "rel_x": rel_x,
+                "rel_y": rel_y,
+                "x": fx,
+                "y": fy,
+            }
+        return {
+            "coord_mode": roblox_detector.COORD_MODE_SCREEN_ABS,
+            "x": int(x_spin.value()),
+            "y": int(y_spin.value()),
+        }
 
     def _on_type_changed(self) -> None:
         kind = self._type_combo.currentData()
@@ -1709,8 +1881,17 @@ class ManualStepOverlay(QFrame):
         self._picker.start_picking()
 
     def _on_pixel_picked(self, x: int, y: int, r: int, g: int, b: int) -> None:
-        self._px_x_spin.setValue(x)
-        self._px_y_spin.setValue(y)
+        from core import roblox_detector
+
+        encoded = roblox_detector.encode_point_for_step(x, y, roblox_detector.get_roblox_client_rect())
+        self._populate_coord_widgets(
+            encoded,
+            self._px_mode_combo,
+            self._px_x_spin,
+            self._px_y_spin,
+            self._px_rel_x_spin,
+            self._px_rel_y_spin,
+        )
         self._px_r_spin.setValue(r)
         self._px_g_spin.setValue(g)
         self._px_b_spin.setValue(b)
@@ -1729,11 +1910,29 @@ class ManualStepOverlay(QFrame):
             win.raise_()
 
     def open_dialog(self, on_submit: Callable[[list[dict[str, object]]], None]) -> None:
+        from core.roblox_detector import COORD_MODE_SCREEN_ABS
+
         self._edit_step_type = None
         self._title_lbl.setText(tr("step_dlg.add_title"))
         self._ok_btn.setText(tr("modal.add"))
         self._type_combo.setEnabled(True)
         self._btn_combo.setEnabled(True)
+        self._populate_coord_widgets(
+            {"coord_mode": COORD_MODE_SCREEN_ABS, "x": 0, "y": 0},
+            self._click_mode_combo,
+            self._x_spin,
+            self._y_spin,
+            self._rel_x_spin,
+            self._rel_y_spin,
+        )
+        self._populate_coord_widgets(
+            {"coord_mode": COORD_MODE_SCREEN_ABS, "x": 0, "y": 0},
+            self._px_mode_combo,
+            self._px_x_spin,
+            self._px_y_spin,
+            self._px_rel_x_spin,
+            self._px_rel_y_spin,
+        )
         self._on_submit = on_submit
         parent = self.parentWidget()
         if parent is not None:
@@ -1769,13 +1968,25 @@ class ManualStepOverlay(QFrame):
                 b_idx = self._btn_combo.findText(btn)
                 if b_idx >= 0:
                     self._btn_combo.setCurrentIndex(b_idx)
-            self._x_spin.setValue(int(step.get("x", 0) or 0))
-            self._y_spin.setValue(int(step.get("y", 0) or 0))
+            self._populate_coord_widgets(
+                step,
+                self._click_mode_combo,
+                self._x_spin,
+                self._y_spin,
+                self._rel_x_spin,
+                self._rel_y_spin,
+            )
         elif stype == "wait_pixel":
             idx = self._type_combo.findData("wait_pixel")
             self._type_combo.setCurrentIndex(max(0, idx))
-            self._px_x_spin.setValue(int(step.get("x", 0) or 0))
-            self._px_y_spin.setValue(int(step.get("y", 0) or 0))
+            self._populate_coord_widgets(
+                step,
+                self._px_mode_combo,
+                self._px_x_spin,
+                self._px_y_spin,
+                self._px_rel_x_spin,
+                self._px_rel_y_spin,
+            )
             rgb = step.get("rgb") or [255, 255, 255]
             if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
                 self._px_r_spin.setValue(int(rgb[0]))
@@ -1828,21 +2039,32 @@ class ManualStepOverlay(QFrame):
                 steps.append({"type": "key_up", "key": key_name, "scan_code": scan, "extended": ext, "delay": 0.05})
         elif kind == "click":
             btn = self._btn_combo.currentText()
-            x = int(self._x_spin.value())
-            y = int(self._y_spin.value())
+            coords = self._collect_coord_fields(
+                self._click_mode_combo,
+                self._x_spin,
+                self._y_spin,
+                self._rel_x_spin,
+                self._rel_y_spin,
+            )
             if edit_type == "mouse_move":
-                steps.append({"type": "mouse_move", "x": x, "y": y, "delay": delay})
+                steps.append({"type": "mouse_move", **coords, "delay": delay})
             elif edit_type in ("mouse_down", "mouse_up"):
-                steps.append({"type": edit_type, "button": btn, "x": x, "y": y, "delay": delay})
+                steps.append({"type": edit_type, "button": btn, **coords, "delay": delay})
             else:
-                steps.append({"type": "mouse_down", "button": btn, "x": x, "y": y, "delay": delay})
-                steps.append({"type": "mouse_up", "button": btn, "x": x, "y": y, "delay": 0.04})
+                steps.append({"type": "mouse_down", "button": btn, **coords, "delay": delay})
+                steps.append({"type": "mouse_up", "button": btn, **coords, "delay": 0.04})
         elif kind == "wait_pixel":
+            coords = self._collect_coord_fields(
+                self._px_mode_combo,
+                self._px_x_spin,
+                self._px_y_spin,
+                self._px_rel_x_spin,
+                self._px_rel_y_spin,
+            )
             steps.append(
                 {
                     "type": "wait_pixel",
-                    "x": int(self._px_x_spin.value()),
-                    "y": int(self._px_y_spin.value()),
+                    **coords,
                     "rgb": [
                         int(self._px_r_spin.value()),
                         int(self._px_g_spin.value()),

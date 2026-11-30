@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from pynput import keyboard, mouse
 
+from core import roblox_detector
 from core.win_input import resolve_scan_code
 
 logger = logging.getLogger(__name__)
@@ -289,11 +290,13 @@ class MacroRecorder:
             self._last_move_time = now
             self._last_move_pos = (ix, iy)
             if not self.relative_mouse_mode:
-                abs_step = {"type": "mouse_move", "x": ix, "y": iy}
+                abs_step = {"type": "mouse_move"}
 
         if rel_step is not None:
             self._append_step(rel_step)
         elif abs_step is not None:
+            client_rect = roblox_detector.get_roblox_client_rect()
+            abs_step.update(roblox_detector.encode_point_for_step(ix, iy, client_rect))
             self._append_step(abs_step)
 
     def _on_mouse_click(self, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
@@ -309,8 +312,8 @@ class MacroRecorder:
             "button": btn_name,
         }
         if not rel:
-            step["x"] = int(x)
-            step["y"] = int(y)
+            client_rect = roblox_detector.get_roblox_client_rect()
+            step.update(roblox_detector.encode_point_for_step(int(x), int(y), client_rect))
         self._append_step(step)
 
     def _on_mouse_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
@@ -322,6 +325,6 @@ class MacroRecorder:
             "dy": int(dy),
         }
         if not rel:
-            step["x"] = int(x)
-            step["y"] = int(y)
+            client_rect = roblox_detector.get_roblox_client_rect()
+            step.update(roblox_detector.encode_point_for_step(int(x), int(y), client_rect))
         self._append_step(step)

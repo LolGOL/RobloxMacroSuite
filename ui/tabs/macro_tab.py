@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 
 from backend.hotkeys import format_hotkey_badge
 from backend.qt_bridge import BackendController
-from backend.service import format_step_params, get_step_type_label
+from backend.service import format_step_params, format_step_tooltip, get_step_type_label
 from core.i18n import language_changed, tr
 from ui.theme import TOKENS, make_mono_font, refresh_style
 from ui.widgets import (
@@ -439,6 +439,7 @@ class MacroTab(QWidget):
                 param_item = self.steps_table.item(row, 2)
                 if param_item is not None:
                     param_item.setText(format_step_params(step))
+                    param_item.setToolTip(format_step_tooltip(step))
         if not self.service.is_playing:
             self.steps_badge.setText(tr("macro.steps_badge", count=len(self.service.steps)))
 
@@ -695,6 +696,7 @@ class MacroTab(QWidget):
 
         param_item = QTableWidgetItem(format_step_params(step))
         param_item.setFlags(ro_flags)
+        param_item.setToolTip(format_step_tooltip(step))
 
         delay_item = QTableWidgetItem(f"{float(step.get('delay', 0.0)):.4f}")
         delay_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)

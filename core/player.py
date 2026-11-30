@@ -10,7 +10,8 @@ import threading
 import time
 from typing import Any, Callable
 
-from core import pixel_trigger, win_input
+from core import pixel_trigger, roblox_detector, win_input
+from core.i18n import tr
 from core.mouse_bezier import allocate_move_budget
 
 logger = logging.getLogger(__name__)
@@ -154,9 +155,88 @@ class MacroPlayer:
             remaining -= time.perf_counter() - t0
         return not self._stop_event.is_set()
 
+    def _wait_for_roblox_client_rect(
+        self,
+        require_roblox: bool | Callable[[], bool],
+    ) -> tuple[int, int, int, int] | None:
+        """Pause until Roblox client area is available or playback is stopped."""
+        waiting_logged = False
+        while not self._stop_event.is_set():
+            if not self._should_require_roblox(require_roblox):
+                return roblox_detector.get_roblox_client_rect()
+            if win_input.is_roblox_active():
+                rect = roblox_detector.get_roblox_client_rect()
+                if rect is not None:
+                    return rect
+            if not waiting_logged:
+                self._release_all_inputs()
+                self._emit_status(tr("player.wait_roblox_rect"))
+                waiting_logged = True
+            self._stop_event.wait(0.25)
+        return None
+
+    def _resolve_step_coordinates(
+        self,
+        step: dict[str, Any],
+        require_roblox: bool | Callable[[], bool],
+        *,
+        wait_if_missing: bool = True,
+        emit_warning: bool = True,
+    ) -> tuple[dict[str, Any], bool]:
+        """Resolve window_rel coordinates into current screen pixels.
+
+        Returns (resolved_step, used_fallback_without_rect).
+        """
+        if roblox_detector.get_step_coord_mode(step) != roblox_detector.COORD_MODE_WINDOW_REL:
+            return step, False
+        if step.get("type") not in ("mouse_move", "mouse_down", "mouse_up", "mouse_scroll", "wait_pixel"):
+            return step, False
+
+        client_rect = roblox_detector.get_roblox_client_rect()
+        if client_rect is None and wait_if_missing and self._should_require_roblox(require_roblox):
+            client_rect = self._wait_for_roblox_client_rect(require_roblox)
+
+        if client_rect is not None:
+            px, py = roblox_detector.window_rel_to_screen(
+                float(step["rel_x"]),
+                float(step["rel_y"]),
+                client_rect,
+            )
+            resolved = dict(step)
+            resolved["x"] = px
+            resolved["y"] = py
+            return resolved, False
+
+        if self._stop_event.is_set():
+            return step, False
+
+        if step.get("x") is not None and step.get("y") is not None:
+            fx, fy = int(step["x"]), int(step["y"])
+            if emit_warning:
+                logger.warning(
+                    "Roblox client rect unavailable for window_rel step %s; using fallback (%s, %s)",
+                    step.get("type"),
+                    fx,
+                    fy,
+                )
+                self._emit_status(tr("player.rect_fallback", x=fx, y=fy))
+            return step, True
+
+        if emit_warning:
+            logger.warning(
+                "Roblox client rect unavailable and no fallback x/y for window_rel step %s",
+                step.get("type"),
+            )
+            self._emit_status(tr("player.rect_unavailable"))
+        resolved = dict(step)
+        resolved["x"] = None
+        resolved["y"] = None
+        return resolved, True
+
     def _execute_step(self, step: dict[str, Any]) -> bool:
         stype = step.get("type")
         ok = True
+        is_win_rel = roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL
         if stype == "key_down":
             key_name = step.get("key")
             scan_code = step.get("scan_code")
@@ -176,23 +256,31 @@ class MacroPlayer:
                 with self._input_lock:
                     self._held_keys.pop(str(key_name), None)
         elif stype == "mouse_move":
-            ok = win_input.move_mouse(int(step.get("x", 0)), int(step.get("y", 0)))
+            if step.get("x") is None or step.get("y") is None:
+                return False
+            ok = win_input.move_mouse(int(step["x"]), int(step["y"]))
         elif stype == "mouse_move_rel":
             ok = win_input.move_mouse_relative(int(step.get("dx", 0)), int(step.get("dy", 0)))
         elif stype == "wait":
             ok = True
         elif stype == "mouse_down":
+            if is_win_rel and (step.get("x") is None or step.get("y") is None):
+                return False
             btn = str(step.get("button", "left"))
             ok = win_input.mouse_down(btn, step.get("x"), step.get("y"))
             if ok:
                 with self._input_lock:
                     self._held_buttons.add(btn)
         elif stype == "mouse_up":
+            if is_win_rel and (step.get("x") is None or step.get("y") is None):
+                return False
             btn = str(step.get("button", "left"))
             ok = win_input.mouse_up(btn, step.get("x"), step.get("y"))
             with self._input_lock:
                 self._held_buttons.discard(btn)
         elif stype == "mouse_scroll":
+            if is_win_rel and (step.get("x") is None or step.get("y") is None):
+                return False
             ok = win_input.mouse_scroll(
                 int(step.get("dx", 0)),
                 int(step.get("dy", 0)),
@@ -207,8 +295,17 @@ class MacroPlayer:
         require_roblox: bool | Callable[[], bool],
     ) -> tuple[bool, bool]:
         """Wait until pixel condition is met or timeout expires. Returns (ok, should_stop)."""
-        x = int(step.get("x", 0))
-        y = int(step.get("y", 0))
+        resolved_init, warn_logged = self._resolve_step_coordinates(
+            step,
+            require_roblox,
+            wait_if_missing=True,
+            emit_warning=True,
+        )
+        if self._stop_event.is_set():
+            return False, True
+
+        x = resolved_init.get("x")
+        y = resolved_init.get("y")
         raw_rgb = step.get("rgb") or (255, 255, 255)
         target_rgb = (int(raw_rgb[0]), int(raw_rgb[1]), int(raw_rgb[2]))
         tolerance = max(0, min(50, int(step.get("tolerance", 15))))
@@ -216,19 +313,34 @@ class MacroPlayer:
         timeout_sec = float(step.get("timeout_sec", 10.0))
         on_timeout = str(step.get("on_timeout", "continue")).strip().lower()
 
-        self._emit_status(f"Ожидание пикселя ({x}, {y}) RGB{target_rgb}...")
+        if x is not None and y is not None:
+            self._emit_status(f"Ожидание пикселя ({int(x)}, {int(y)}) RGB{target_rgb}...")
         start_ts = time.perf_counter()
 
         while not self._stop_event.is_set():
             if not self._wait_if_roblox_inactive(require_roblox):
                 return False, True
 
-            try:
-                actual_rgb = pixel_trigger.get_pixel_rgb(x, y)
-                if pixel_trigger.evaluate_pixel_condition(actual_rgb, target_rgb, tolerance, condition):
-                    return True, False
-            except Exception as exc:
-                logger.debug("wait_pixel capture error at (%s, %s): %s", x, y, exc)
+            resolved, used_fallback = self._resolve_step_coordinates(
+                step,
+                require_roblox,
+                wait_if_missing=True,
+                emit_warning=not warn_logged,
+            )
+            if used_fallback:
+                warn_logged = True
+            if self._stop_event.is_set():
+                return False, True
+
+            rx = resolved.get("x")
+            ry = resolved.get("y")
+            if rx is not None and ry is not None:
+                try:
+                    actual_rgb = pixel_trigger.get_pixel_rgb(int(rx), int(ry))
+                    if pixel_trigger.evaluate_pixel_condition(actual_rgb, target_rgb, tolerance, condition):
+                        return True, False
+                except Exception as exc:
+                    logger.debug("wait_pixel capture error at (%s, %s): %s", rx, ry, exc)
 
             if timeout_sec > 0 and (time.perf_counter() - start_ts) >= timeout_sec:
                 if on_timeout == "stop":
@@ -242,17 +354,24 @@ class MacroPlayer:
 
         return False, True
 
-    @staticmethod
-    def _plan_smooth_move(step: dict[str, Any], base_delay: float, speed: float) -> tuple[float, float]:
+    def _plan_smooth_move(self, step: dict[str, Any], base_delay: float, speed: float) -> tuple[float, float]:
         """Compute (pre_sleep, move_duration) for smooth Bezier mouse transitions."""
         stype = step.get("type")
+        resolved, _ = self._resolve_step_coordinates(
+            step,
+            require_roblox=False,
+            wait_if_missing=False,
+            emit_warning=False,
+        )
         if stype == "mouse_move" or (
             stype in ("mouse_down", "mouse_up", "mouse_scroll")
-            and step.get("x") is not None
-            and step.get("y") is not None
+            and resolved.get("x") is not None
+            and resolved.get("y") is not None
         ):
+            if resolved.get("x") is None or resolved.get("y") is None:
+                return base_delay, 0.0
             sx, sy = win_input.get_cursor_pos()
-            dist = math.hypot(int(step.get("x", 0)) - sx, int(step.get("y", 0)) - sy)
+            dist = math.hypot(int(resolved["x"]) - sx, int(resolved["y"]) - sy)
             return allocate_move_budget(base_delay, dist, speed=speed)
         if stype == "mouse_move_rel":
             dist = math.hypot(int(step.get("dx", 0)), int(step.get("dy", 0)))
@@ -272,9 +391,11 @@ class MacroPlayer:
         on_focus_lost = (lambda: self._wait_if_roblox_inactive(require_roblox)) if check_hwnd else None
 
         if stype == "mouse_move":
+            if step.get("x") is None or step.get("y") is None:
+                return False
             return win_input.move_mouse_bezier(
-                int(step.get("x", 0)),
-                int(step.get("y", 0)),
+                int(step["x"]),
+                int(step["y"]),
                 move_duration,
                 stop_event=self._stop_event,
                 screen_metrics=screen_metrics,
@@ -293,6 +414,8 @@ class MacroPlayer:
             )
 
         if stype in ("mouse_down", "mouse_up", "mouse_scroll"):
+            if step.get("x") is None or step.get("y") is None:
+                return False
             moved = win_input.move_mouse_bezier(
                 int(step["x"]),
                 int(step["y"]),
@@ -305,6 +428,9 @@ class MacroPlayer:
             if not moved or self._stop_event.is_set():
                 return False
             step_at_cursor = dict(step)
+            step_at_cursor.pop("coord_mode", None)
+            step_at_cursor.pop("rel_x", None)
+            step_at_cursor.pop("rel_y", None)
             step_at_cursor["x"] = None
             step_at_cursor["y"] = None
             return self._execute_step(step_at_cursor)
@@ -357,10 +483,24 @@ class MacroPlayer:
                                 if self.on_step is not None:
                                     self.on_step(idx, cycle)
                                 break
-                        elif move_duration > 0.0:
-                            step_ok = self._execute_smooth_step(step, move_duration, require_roblox, screen_metrics)
                         else:
-                            step_ok = self._execute_step(step)
+                            exec_step, _ = self._resolve_step_coordinates(
+                                step,
+                                require_roblox,
+                                wait_if_missing=True,
+                                emit_warning=True,
+                            )
+                            if self._stop_event.is_set():
+                                break
+                            if move_duration > 0.0:
+                                step_ok = self._execute_smooth_step(
+                                    exec_step,
+                                    move_duration,
+                                    require_roblox,
+                                    screen_metrics,
+                                )
+                            else:
+                                step_ok = self._execute_step(exec_step)
                         if not step_ok and win_input.consume_input_blocked():
                             self._emit_status(UIPI_BLOCKED_MESSAGE)
                             if self.on_uipi_blocked is not None:

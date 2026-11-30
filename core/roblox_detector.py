@@ -6,6 +6,7 @@ import ctypes
 from ctypes import wintypes
 from enum import Enum
 import os
+from typing import Any
 
 
 class RobloxState(str, Enum):
@@ -69,6 +70,15 @@ user32.EnumWindows.argtypes = (WNDENUMPROC, wintypes.LPARAM)
 user32.EnumWindows.restype = wintypes.BOOL
 user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(RECT))
 user32.GetWindowRect.restype = wintypes.BOOL
+user32.IsIconic.argtypes = (wintypes.HWND,)
+user32.IsIconic.restype = wintypes.BOOL
+user32.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(RECT))
+user32.GetClientRect.restype = wintypes.BOOL
+user32.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
+user32.ClientToScreen.restype = wintypes.BOOL
+
+COORD_MODE_WINDOW_REL = "window_rel"
+COORD_MODE_SCREEN_ABS = "screen_abs"
 
 kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
 kernel32.OpenProcess.restype = wintypes.HANDLE
@@ -252,6 +262,103 @@ def get_roblox_window_rect(hwnd: int | None = None) -> tuple[int, int, int, int]
     if rect.right <= rect.left or rect.bottom <= rect.top:
         return None
     return int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+
+
+def get_roblox_client_rect(hwnd: int | None = None) -> tuple[int, int, int, int] | None:
+    """Return (left, top, right, bottom) screen coordinates of the Roblox client area."""
+    target = hwnd if hwnd is not None else find_roblox_window()
+    if not target:
+        return None
+    if user32.IsIconic(target):
+        return None
+    crect = RECT()
+    if not user32.GetClientRect(target, ctypes.byref(crect)):
+        return None
+    width = int(crect.right) - int(crect.left)
+    height = int(crect.bottom) - int(crect.top)
+    if width <= 0 or height <= 0:
+        return None
+    origin = wintypes.POINT(int(crect.left), int(crect.top))
+    if not user32.ClientToScreen(target, ctypes.byref(origin)):
+        return None
+    left = int(origin.x)
+    top = int(origin.y)
+    return left, top, left + width, top + height
+
+
+def is_point_in_rect(x: int, y: int, rect: tuple[int, int, int, int]) -> bool:
+    """Return True if screen point (x, y) lies inside (left, top, right, bottom)."""
+    left, top, right, bottom = rect
+    return left <= int(x) < right and top <= int(y) < bottom
+
+
+def screen_to_window_rel(
+    x: int,
+    y: int,
+    client_rect: tuple[int, int, int, int],
+) -> tuple[float, float]:
+    """Convert screen pixel coordinates (x, y) to clamped [0.0, 1.0] client-area ratios."""
+    left, top, right, bottom = client_rect
+    width = right - left
+    height = bottom - top
+    if width <= 0 or height <= 0:
+        raise ValueError("client_rect must have positive width and height")
+    rel_x = max(0.0, min(1.0, (float(x) - left) / float(width)))
+    rel_y = max(0.0, min(1.0, (float(y) - top) / float(height)))
+    return round(rel_x, 5), round(rel_y, 5)
+
+
+def window_rel_to_screen(
+    rel_x: float,
+    rel_y: float,
+    client_rect: tuple[int, int, int, int],
+) -> tuple[int, int]:
+    """Convert [0.0, 1.0] client-area ratios back to screen pixel coordinates (x, y)."""
+    left, top, right, bottom = client_rect
+    width = right - left
+    height = bottom - top
+    if width <= 0 or height <= 0:
+        raise ValueError("client_rect must have positive width and height")
+    rx = max(0.0, min(1.0, float(rel_x)))
+    ry = max(0.0, min(1.0, float(rel_y)))
+    x = left + int(round(rx * width))
+    y = top + int(round(ry * height))
+    return max(left, min(right - 1, x)), max(top, min(bottom - 1, y))
+
+
+def encode_point_for_step(
+    x: int,
+    y: int,
+    client_rect: tuple[int, int, int, int] | None,
+) -> dict[str, Any]:
+    """Build coordinate fields ('coord_mode', 'x', 'y', and optional 'rel_x', 'rel_y') for a step."""
+    ix, iy = int(x), int(y)
+    if client_rect is not None and is_point_in_rect(ix, iy, client_rect):
+        rel_x, rel_y = screen_to_window_rel(ix, iy, client_rect)
+        return {
+            "coord_mode": COORD_MODE_WINDOW_REL,
+            "rel_x": rel_x,
+            "rel_y": rel_y,
+            "x": ix,
+            "y": iy,
+        }
+    return {
+        "coord_mode": COORD_MODE_SCREEN_ABS,
+        "x": ix,
+        "y": iy,
+    }
+
+
+def get_step_coord_mode(step: dict[str, Any]) -> str:
+    """Return effective coordinate mode for a step ('window_rel' or 'screen_abs' fallback)."""
+    raw_mode = str(step.get("coord_mode") or "").strip().lower()
+    if (
+        raw_mode == COORD_MODE_WINDOW_REL
+        and step.get("rel_x") is not None
+        and step.get("rel_y") is not None
+    ):
+        return COORD_MODE_WINDOW_REL
+    return COORD_MODE_SCREEN_ABS
 
 
 def terminate_roblox_processes() -> int:

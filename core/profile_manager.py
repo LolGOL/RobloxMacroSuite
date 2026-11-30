@@ -9,6 +9,7 @@ import re
 from typing import Any
 
 from core.paths import get_app_dir
+from core.roblox_detector import COORD_MODE_SCREEN_ABS, COORD_MODE_WINDOW_REL, get_step_coord_mode
 
 _INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -43,6 +44,11 @@ class ProfileManager:
             return self._profile_path(name).is_file()
         except ValueError:
             return False
+
+    @staticmethod
+    def get_step_coord_mode(step: dict[str, Any]) -> str:
+        """Return effective coordinate mode ('window_rel' or 'screen_abs' for legacy steps)."""
+        return get_step_coord_mode(step)
 
     @staticmethod
     def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:

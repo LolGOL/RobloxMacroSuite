@@ -176,6 +176,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "step.mouse_scroll": "Прокрутка",
         "step.wait": "Пауза",
         "step.wait_pixel": "Пиксель",
+        "step.coord_win_tag": "[Win]",
+        "step.coord_win_tip": "Окно Roblox: {rx:.3f}%, {ry:.3f}% (резерв: X={x}, Y={y})",
+        "step.coord_abs_tip": "Экранные координаты: X={x}, Y={y}",
 
         # Macro dialogs & toasts
         "macro.dlg_unsaved_title": "Несохранённые изменения",
@@ -247,6 +250,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "step_dlg.timeout_continue": "Таймаут: продолжить",
         "step_dlg.timeout_stop": "Таймаут: остановить",
         "step_dlg.delay_lbl": "Задержка (с):",
+        "step_dlg.coord_mode_lbl": "Координаты:",
+        "step_dlg.coord_screen": "Экран (px)",
+        "step_dlg.coord_window": "Окно Roblox (%)",
+        "step_dlg.coord_mode_tip": "Окно Roblox (%): пересчёт при сдвиге/масштабе окна; Экран (px): абсолютные пиксели",
         "hotkey.capture": "KEY...",
 
         # Utilities Tab
@@ -359,6 +366,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "svc.select_afk_key": "Выберите хотя бы одну клавишу для Anti-AFK",
         "svc.stopped": "Остановлено.",
         "svc.uipi_blocked": "Ввод заблокирован Windows (UIPI) — запустите макрос от имени администратора",
+        "player.wait_roblox_rect": "Пауза: ожидание окна Roblox для пересчёта координат...",
+        "player.rect_fallback": "Окно Roblox недоступно — используются резервные координаты ({x}, {y}).",
+        "player.rect_unavailable": "Окно Roblox недоступно, резервные координаты не заданы — шаг пропущен.",
 
         # Autostart & Watchdog
         "autostart.enabled": "Автозапуск с Windows включён",
@@ -548,6 +558,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "step.mouse_scroll": "Scroll",
         "step.wait": "Wait",
         "step.wait_pixel": "Pixel",
+        "step.coord_win_tag": "[Win]",
+        "step.coord_win_tip": "Roblox window: {rx:.3f}%, {ry:.3f}% (fallback: X={x}, Y={y})",
+        "step.coord_abs_tip": "Screen coordinates: X={x}, Y={y}",
 
         # Macro dialogs & toasts
         "macro.dlg_unsaved_title": "Unsaved Changes",
@@ -619,6 +632,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "step_dlg.timeout_continue": "Timeout: continue",
         "step_dlg.timeout_stop": "Timeout: stop",
         "step_dlg.delay_lbl": "Delay (s):",
+        "step_dlg.coord_mode_lbl": "Coords:",
+        "step_dlg.coord_screen": "Screen (px)",
+        "step_dlg.coord_window": "Roblox Window (%)",
+        "step_dlg.coord_mode_tip": "Roblox Window (%): adapts to window move/resize; Screen (px): fixed screen pixels",
         "hotkey.capture": "KEY...",
 
         # Utilities Tab
@@ -731,6 +748,9 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "svc.select_afk_key": "Select at least one key for Anti-AFK",
         "svc.stopped": "Stopped.",
         "svc.uipi_blocked": "Input blocked by Windows (UIPI) — run as Administrator",
+        "player.wait_roblox_rect": "Paused: waiting for Roblox window to recalculate coordinates...",
+        "player.rect_fallback": "Roblox window unavailable — using fallback coordinates ({x}, {y}).",
+        "player.rect_unavailable": "Roblox window unavailable and no fallback coordinates — step skipped.",
 
         # Autostart & Watchdog
         "autostart.enabled": "Windows startup enabled",
