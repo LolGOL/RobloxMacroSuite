@@ -14,6 +14,7 @@ from typing import Callable
 from core import pixel_trigger, roblox_detector, win_input
 from core.i18n import tr
 from core.roblox_detector import RobloxState
+from core.roblox_uri import is_roblox_share_url, parse_roblox_launch_uri
 
 logger = logging.getLogger(__name__)
 
@@ -25,8 +26,14 @@ _LOG_DISCONNECT_PATTERNS = (
     "Error code: 267",
     "Error code: 277",
     "Error code: 278",
+    "Error code: 279",
+    "Error code: 529",
     "Server has shut down",
     "Client:Disconnect",
+)
+_LOG_ERROR_CODE_RE = re.compile(
+    r"\berror(?:\s+code)?\s*[:=]?\s*(267|277|278|279|529)\b",
+    re.IGNORECASE,
 )
 _LOG_CONNECT_PATTERNS = (
     "Joining game",
@@ -109,10 +116,17 @@ class RobloxLogWatcher:
         for line in chunk.splitlines():
             if any(pat in line for pat in _LOG_CONNECT_PATTERNS):
                 last_disconnect = None
+            matched_pat: str | None = None
             for pat in _LOG_DISCONNECT_PATTERNS:
                 if pat in line:
-                    last_disconnect = f"разрыв в логе Roblox ({pat})"
+                    matched_pat = pat
                     break
+            if matched_pat is None:
+                code_match = _LOG_ERROR_CODE_RE.search(line)
+                if code_match:
+                    matched_pat = f"Error code: {code_match.group(1)}"
+            if matched_pat is not None:
+                last_disconnect = f"разрыв в логе Roblox ({matched_pat})"
         return last_disconnect
 
 
@@ -137,6 +151,20 @@ def build_roblox_launch_url(place_id: str | int, link_code: str = "") -> str:
     if code:
         url += f"&linkCode={code}"
     return url
+
+
+def resolve_launch_uri(cfg: dict[str, object]) -> str | None:
+    """Resolve effective roblox:// launch URI from vip_server_url or legacy place_id/link_code."""
+    vip_url = str(cfg.get("vip_server_url", "") or "").strip()
+    if vip_url:
+        return parse_roblox_launch_uri(vip_url)
+    place_id = str(cfg.get("place_id", "") or "").strip()
+    if place_id.isdigit():
+        code = extract_link_code(str(cfg.get("link_code", "") or ""))
+        if code:
+            return f"roblox://placeId={place_id}&linkCode={code}"
+        return f"roblox://placeId={place_id}"
+    return None
 
 
 def is_disconnect_banner_visible(
@@ -187,6 +215,12 @@ class ReconnectWatchdog:
         on_toast: Callable[[str, str], None] | None = None,
         on_before_relaunch: Callable[[], None] | None = None,
         on_reconnected: Callable[[], None] | None = None,
+        *,
+        launch_cooldown_sec: float = 30.0,
+        crash_relaunch_delay_sec: float = 4.0,
+        max_relaunch_attempts: int = 5,
+        window_wait_timeout_sec: float = 45.0,
+        poll_interval_sec: float = 2.0,
     ) -> None:
         self._get_config = get_config
         self._get_inactivity_elapsed = get_inactivity_elapsed
@@ -195,6 +229,12 @@ class ReconnectWatchdog:
         self.on_before_relaunch = on_before_relaunch
         self.on_reconnected = on_reconnected
 
+        self._launch_cooldown_sec = max(0.0, float(launch_cooldown_sec))
+        self._crash_relaunch_delay_sec = max(0.0, float(crash_relaunch_delay_sec))
+        self._max_relaunch_attempts = max(1, int(max_relaunch_attempts))
+        self._window_wait_timeout_sec = max(0.1, float(window_wait_timeout_sec))
+        self._poll_interval_sec = max(0.05, float(poll_interval_sec))
+
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -202,6 +242,10 @@ class ReconnectWatchdog:
         self._log_watcher = RobloxLogWatcher()
         self._status_summary: str = tr("wd.off")
         self._last_reconnect_at: str | None = None
+        self._last_launch_ts: float | None = None
+        self._consecutive_attempts: int = 0
+        self._limit_reached: bool = False
+        self._last_config_sig: tuple[object, ...] | None = None
 
     @property
     def is_running(self) -> bool:
@@ -211,6 +255,11 @@ class ReconnectWatchdog:
     @property
     def is_reconnecting(self) -> bool:
         return self._reconnecting
+
+    @property
+    def consecutive_attempts(self) -> int:
+        with self._lock:
+            return self._consecutive_attempts
 
     @property
     def status_summary(self) -> str:
@@ -225,6 +274,11 @@ class ReconnectWatchdog:
     def _set_summary(self, text: str) -> None:
         with self._lock:
             self._status_summary = text
+
+    def reset_attempt_limits(self) -> None:
+        with self._lock:
+            self._consecutive_attempts = 0
+            self._limit_reached = False
 
     def start(self) -> None:
         with self._lock:
@@ -289,55 +343,106 @@ class ReconnectWatchdog:
         return False
 
     def _run(self) -> None:
-        last_reconnect_ts = 0.0
+        last_soft_ts: float | None = None
         banner_streak = 0
         try:
             while not self._stop_event.is_set():
                 try:
                     cfg = self._get_config()
                     enabled = bool(cfg.get("enabled", False))
-                    place_id = str(cfg.get("place_id", "")).strip()
+                    auto_relaunch = bool(cfg.get("auto_relaunch_enabled", False))
                     soft_reconnect = bool(cfg.get("soft_reconnect", True))
+                    vip_url = str(cfg.get("vip_server_url", "") or "").strip()
+                    launch_uri = resolve_launch_uri(cfg) if auto_relaunch else None
+
+                    sig = (
+                        enabled,
+                        auto_relaunch,
+                        vip_url,
+                        str(cfg.get("place_id", "") or "").strip(),
+                        str(cfg.get("link_code", "") or "").strip(),
+                    )
+                    if sig != self._last_config_sig:
+                        self._last_config_sig = sig
+                        self.reset_attempt_limits()
 
                     if not enabled:
                         banner_streak = 0
+                        self.reset_attempt_limits()
                         self._set_summary(tr("wd.off"))
-                    elif not place_id.isdigit() and not soft_reconnect:
+                    elif self._limit_reached:
                         banner_streak = 0
-                        self._set_summary(tr("wd.no_place_id"))
+                        self._set_summary(
+                            tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts)
+                        )
+                    elif auto_relaunch and vip_url and launch_uri is None and not soft_reconnect:
+                        banner_streak = 0
+                        self._set_summary(
+                            tr("wd.share_unsupported")
+                            if is_roblox_share_url(vip_url)
+                            else tr("wd.invalid_url")
+                        )
+                    elif launch_uri is None and not soft_reconnect:
+                        banner_streak = 0
+                        self._set_summary(tr("wd.no_target"))
                     else:
-                        if self._last_reconnect_at:
-                            self._set_summary(tr("wd.monitoring_last", stamp=self._last_reconnect_at))
-                        else:
-                            self._set_summary(tr("wd.monitoring"))
+                        state = roblox_detector.get_roblox_state()
+                        reason: str | None = None
+                        allow_soft = False
+                        is_crash = False
 
-                        if (time.monotonic() - last_reconnect_ts) >= 10.0:
-                            state = roblox_detector.get_roblox_state()
-                            reason: str | None = None
-                            allow_soft = False
-
-                            log_reason = self._log_watcher.poll_disconnect_reason()
-                            if state == RobloxState.NOT_RUNNING:
-                                if place_id.isdigit():
-                                    reason = tr("wd.reason_closed")
-                            elif log_reason is not None:
-                                reason = log_reason
+                        log_reason = self._log_watcher.poll_disconnect_reason()
+                        if state == RobloxState.NOT_RUNNING:
+                            if launch_uri is not None:
+                                reason = tr("wd.reason_closed")
+                                is_crash = True
+                        elif log_reason is not None:
+                            reason = log_reason
+                            allow_soft = True
+                        elif is_disconnect_banner_visible():
+                            banner_streak += 1
+                            if banner_streak >= 2:
+                                reason = tr("wd.reason_banner")
                                 allow_soft = True
-                            elif is_disconnect_banner_visible():
-                                banner_streak += 1
-                                if banner_streak >= 2:
-                                    reason = tr("wd.reason_banner")
-                                    allow_soft = True
-                            else:
-                                banner_streak = 0
+                        else:
+                            banner_streak = 0
 
-                            if reason is not None:
+                        if reason is not None:
+                            if launch_uri is not None:
                                 banner_streak = 0
-                                last_reconnect_ts = time.monotonic()
-                                self._perform_reconnect(cfg, reason, allow_soft=allow_soft)
+                                self._perform_reconnect(
+                                    cfg,
+                                    reason,
+                                    allow_soft=False,
+                                    is_crash=is_crash,
+                                    launch_uri=launch_uri,
+                                )
+                            elif allow_soft and soft_reconnect:
+                                now = time.monotonic()
+                                if last_soft_ts is None or (now - last_soft_ts) >= 10.0:
+                                    banner_streak = 0
+                                    last_soft_ts = now
+                                    self._perform_reconnect(
+                                        cfg,
+                                        reason,
+                                        allow_soft=True,
+                                        is_crash=False,
+                                        launch_uri=None,
+                                    )
+                        else:
+                            if auto_relaunch and vip_url and launch_uri is None:
+                                self._set_summary(
+                                    tr("wd.share_unsupported")
+                                    if is_roblox_share_url(vip_url)
+                                    else tr("wd.invalid_url")
+                                )
+                            elif self._last_reconnect_at:
+                                self._set_summary(tr("wd.monitoring_last", stamp=self._last_reconnect_at))
+                            else:
+                                self._set_summary(tr("wd.monitoring"))
                 except Exception as exc:
                     logger.warning("Watchdog loop error: %s", exc)
-                self._stop_event.wait(2.0)
+                self._stop_event.wait(self._poll_interval_sec)
         finally:
             pixel_trigger.close_thread_sct()
             with self._lock:
@@ -349,22 +454,26 @@ class ReconnectWatchdog:
         cfg: dict[str, object],
         reason: str,
         allow_soft: bool = False,
+        is_crash: bool = False,
+        launch_uri: str | None = None,
     ) -> None:
         self._reconnecting = True
         try:
-            place_id = str(cfg.get("place_id", "")).strip()
-            link_code = str(cfg.get("link_code", "")).strip()
-            load_delay = max(3.0, float(cfg.get("load_delay_sec", 15.0)))
+            auto_relaunch = bool(cfg.get("auto_relaunch_enabled", False))
+            if launch_uri is None and auto_relaunch:
+                launch_uri = resolve_launch_uri(cfg)
+            load_delay = max(0.0, float(cfg.get("relaunch_load_delay", cfg.get("load_delay_sec", 20))))
             soft_reconnect = bool(cfg.get("soft_reconnect", True))
 
-            self._set_summary(tr("wd.reconnecting", reason=reason))
-            self._emit_status(tr("wd.status_reconnecting", reason=reason))
-            self._emit_toast(tr("wd.toast_reconnecting", reason=reason), "warning")
-
-            if self.on_before_relaunch is not None:
-                self.on_before_relaunch()
-
-            if allow_soft and soft_reconnect:
+            # Soft click path when no launch URI is configured
+            if launch_uri is None:
+                if not (allow_soft and soft_reconnect):
+                    return
+                self._set_summary(tr("wd.reconnecting", reason=reason))
+                self._emit_status(tr("wd.status_reconnecting", reason=reason))
+                self._emit_toast(tr("wd.toast_reconnecting", reason=reason), "warning")
+                if self.on_before_relaunch is not None:
+                    self.on_before_relaunch()
                 self._emit_status(tr("wd.status_soft"))
                 if self._try_soft_reconnect_click():
                     self._log_watcher.reset()
@@ -377,43 +486,97 @@ class ReconnectWatchdog:
                     self._emit_status(tr("wd.status_soft_done"))
                     self._emit_toast(tr("wd.toast_soft_done"), "success")
                     return
-                if not place_id.isdigit():
-                    self._set_summary(tr("wd.soft_fail_no_id"))
-                    self._emit_status(tr("wd.status_soft_fail"))
-                    self._emit_toast(tr("wd.toast_need_id"), "warning")
+                self._set_summary(tr("wd.soft_fail_no_id"))
+                self._emit_status(tr("wd.status_soft_fail"))
+                self._emit_toast(tr("wd.toast_need_id"), "warning")
+                return
+
+            # Full VIP / crash relaunch path with rate limit & attempt cap
+            with self._lock:
+                if self._consecutive_attempts >= self._max_relaunch_attempts:
+                    self._limit_reached = True
+                    self._status_summary = tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts)
+                    limit_hit = True
+                else:
+                    limit_hit = False
+            if limit_hit:
+                self._emit_status(tr("wd.status_limit", max_attempts=self._max_relaunch_attempts))
+                self._emit_toast(tr("wd.toast_limit", max_attempts=self._max_relaunch_attempts), "error")
+                return
+
+            now = time.monotonic()
+            if self._last_launch_ts is not None and self._launch_cooldown_sec > 0:
+                elapsed = now - self._last_launch_ts
+                if elapsed < self._launch_cooldown_sec:
+                    wait_left = max(1, int(round(self._launch_cooldown_sec - elapsed)))
+                    self._set_summary(tr("wd.cooldown", secs=wait_left))
+                    self._emit_status(tr("wd.status_cooldown", secs=wait_left))
                     return
 
-            if not place_id.isdigit():
-                return
+            self._set_summary(tr("wd.reconnecting", reason=reason))
+            self._emit_status(tr("wd.status_reconnecting", reason=reason))
+            self._emit_toast(tr("wd.toast_reconnecting", reason=reason), "warning")
 
-            url = build_roblox_launch_url(place_id, link_code)
-            roblox_detector.terminate_roblox_processes()
-            if self._stop_event.wait(1.5):
-                return
+            if self.on_before_relaunch is not None:
+                self.on_before_relaunch()
 
-            os.startfile(url)
-            self._emit_status(tr("wd.status_launch", place_id=place_id))
+            if is_crash:
+                if self._crash_relaunch_delay_sec > 0:
+                    self._emit_status(tr("wd.status_crash_wait", secs=int(round(self._crash_relaunch_delay_sec))))
+                    if self._stop_event.wait(self._crash_relaunch_delay_sec):
+                        return
+                if (
+                    roblox_detector.get_roblox_state() != RobloxState.NOT_RUNNING
+                    and roblox_detector.get_roblox_client_rect() is not None
+                ):
+                    self._log_watcher.reset()
+                    return
+            else:
+                roblox_detector.terminate_roblox_processes()
+                if self._stop_event.wait(1.5):
+                    return
 
-            # Wait up to 45s for Roblox process and window
-            deadline = time.monotonic() + 45.0
+            # Prime log watcher before launch so old disconnect lines are ignored
+            self._log_watcher.reset()
+            self._log_watcher.poll_disconnect_reason()
+
+            with self._lock:
+                self._last_launch_ts = time.monotonic()
+                self._consecutive_attempts += 1
+                attempt = self._consecutive_attempts
+
+            os.startfile(launch_uri)
+            self._emit_status(
+                tr("wd.status_launch_uri", attempt=attempt, max_attempts=self._max_relaunch_attempts)
+            )
+
+            # Wait for active Roblox client window via get_roblox_client_rect()
+            deadline = time.monotonic() + self._window_wait_timeout_sec
             window_found = False
             while not self._stop_event.is_set() and time.monotonic() < deadline:
                 if (
                     roblox_detector.get_roblox_state() != RobloxState.NOT_RUNNING
-                    and roblox_detector.find_roblox_window() is not None
+                    and roblox_detector.get_roblox_client_rect() is not None
                 ):
                     window_found = True
                     break
-                if self._stop_event.wait(1.0):
+                if self._stop_event.wait(min(1.0, self._poll_interval_sec)):
                     return
 
             if not window_found:
-                self._set_summary(tr("wd.err_no_window"))
-                self._emit_status(tr("wd.status_no_window"))
-                self._emit_toast(tr("wd.toast_no_window"), "error")
+                if attempt >= self._max_relaunch_attempts:
+                    with self._lock:
+                        self._limit_reached = True
+                    self._set_summary(tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts))
+                    self._emit_status(tr("wd.status_limit", max_attempts=self._max_relaunch_attempts))
+                    self._emit_toast(tr("wd.toast_limit", max_attempts=self._max_relaunch_attempts), "error")
+                else:
+                    self._set_summary(tr("wd.err_no_window"))
+                    self._emit_status(tr("wd.status_no_window"))
+                    self._emit_toast(tr("wd.toast_no_window"), "error")
                 return
 
-            # Wait for game loading delay
+            # Wait for world load delay
             remaining = load_delay
             while remaining > 0 and not self._stop_event.is_set():
                 self._emit_status(tr("wd.status_loading", secs=int(round(remaining))))
@@ -425,6 +588,25 @@ class ReconnectWatchdog:
             if self._stop_event.is_set():
                 return
 
+            # Verify client did not crash or immediately disconnect during map loading
+            if (
+                roblox_detector.get_roblox_state() == RobloxState.NOT_RUNNING
+                or is_disconnect_banner_visible()
+                or self._log_watcher.poll_disconnect_reason() is not None
+            ):
+                if attempt >= self._max_relaunch_attempts:
+                    with self._lock:
+                        self._limit_reached = True
+                    self._set_summary(tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts))
+                    self._emit_status(tr("wd.status_limit", max_attempts=self._max_relaunch_attempts))
+                    self._emit_toast(tr("wd.toast_limit", max_attempts=self._max_relaunch_attempts), "error")
+                else:
+                    self._set_summary(tr("wd.err_load_failed"))
+                    self._emit_status(tr("wd.status_load_failed"))
+                    self._emit_toast(tr("wd.toast_load_failed"), "warning")
+                return
+
+            self.reset_attempt_limits()
             self._log_watcher.reset()
             stamp = datetime.now().strftime("%H:%M:%S")
             with self._lock:

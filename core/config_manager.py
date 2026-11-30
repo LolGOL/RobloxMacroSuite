@@ -43,6 +43,9 @@ DEFAULT_RECONNECT_CONFIG: dict[str, Any] = {
     "place_id": "",
     "link_code": "",
     "load_delay_sec": 15.0,
+    "vip_server_url": "",
+    "auto_relaunch_enabled": False,
+    "relaunch_load_delay": 20,
     "auto_start_afk": True,
     "auto_start_macro": False,
     "macro_profile": None,
@@ -167,6 +170,15 @@ class ConfigManager:
         try:
             delay = float(raw.get("load_delay_sec", cfg["load_delay_sec"]))
             cfg["load_delay_sec"] = max(3.0, min(120.0, delay))
+        except (TypeError, ValueError):
+            pass
+        if "vip_server_url" in raw:
+            cfg["vip_server_url"] = str(raw.get("vip_server_url", "") or "").strip()
+        if "auto_relaunch_enabled" in raw:
+            cfg["auto_relaunch_enabled"] = bool(raw["auto_relaunch_enabled"])
+        try:
+            relaunch_delay = int(round(float(raw.get("relaunch_load_delay", cfg["relaunch_load_delay"]))))
+            cfg["relaunch_load_delay"] = max(5, min(120, relaunch_delay))
         except (TypeError, ValueError):
             pass
         for key in ("auto_start_afk", "auto_start_macro", "soft_reconnect"):

@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRegularExpression, QSignalBlocker, Qt
-from PySide6.QtGui import QRegularExpressionValidator
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QComboBox,
-    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -21,7 +19,8 @@ from PySide6.QtWidgets import (
 from backend.qt_bridge import BackendController
 from core.autoclicker import ACTION_HOLD, ACTION_SPAM, ACTIVATION_HOLD, ACTIVATION_TOGGLE
 from core.i18n import language_changed, tr
-from ui.theme import TOKENS, make_mono_font
+from core.roblox_uri import is_roblox_share_url, parse_roblox_launch_uri
+from ui.theme import TOKENS, make_mono_font, refresh_style
 from ui.widgets import AnimatedToggleSwitch, HotkeyBadgeButton, PanelSection
 
 
@@ -208,7 +207,7 @@ class UtilitiesTab(QWidget):
         wd_sec = PanelSection(self, flush=True)
         wd_lay = QVBoxLayout(wd_sec)
         wd_lay.setContentsMargins(10, 9, 10, 9)
-        wd_lay.setSpacing(7)
+        wd_lay.setSpacing(6)
 
         wd_hdr = QHBoxLayout()
         wd_hdr.setSpacing(6)
@@ -228,66 +227,75 @@ class UtilitiesTab(QWidget):
         wd_hdr.addWidget(self.wd_switch)
         wd_lay.addLayout(wd_hdr)
 
-        # Place ID + Load delay
-        place_row = QHBoxLayout()
-        place_row.setSpacing(6)
-        self._place_lbl = QLabel(tr("util.place_id"), wd_sec)
-        self._place_lbl.setObjectName("mutedLabel")
-        place_row.addWidget(self._place_lbl)
+        # Auto-relaunch on crash / VIP reconnect toggle
+        relaunch_row = QHBoxLayout()
+        relaunch_row.setSpacing(6)
+        self._relaunch_lbl = QLabel(tr("util.relaunch_lbl"), wd_sec)
+        self._relaunch_lbl.setObjectName("mutedLabel")
+        self._relaunch_lbl.setToolTip(tr("util.relaunch_tip"))
+        relaunch_row.addWidget(self._relaunch_lbl, 1)
 
-        self.place_id_edit = QLineEdit(wd_sec)
-        self.place_id_edit.setFont(make_mono_font(9))
-        self.place_id_edit.setPlaceholderText(tr("util.place_id_ph"))
-        self.place_id_edit.setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d*$"), self.place_id_edit))
-        self.place_id_edit.setToolTip(tr("util.place_id_tip"))
-        self.place_id_edit.editingFinished.connect(self._on_wd_settings_changed)
-        place_row.addWidget(self.place_id_edit, 1)
+        self.wd_relaunch_switch = AnimatedToggleSwitch(
+            wd_sec, checked=False, track_on=TOKENS.accent_primary, width=34, height=18
+        )
+        self.wd_relaunch_switch.setToolTip(tr("util.relaunch_tip"))
+        self.wd_relaunch_switch.toggled.connect(self._on_wd_settings_changed)
+        relaunch_row.addWidget(self.wd_relaunch_switch)
+        wd_lay.addLayout(relaunch_row)
 
-        self._delay_lbl = QLabel(tr("util.load_delay"), wd_sec)
+        # Place / VIP server URL input + validation warning
+        url_row = QHBoxLayout()
+        url_row.setSpacing(6)
+        self._vip_url_lbl = QLabel(tr("util.vip_url_lbl"), wd_sec)
+        self._vip_url_lbl.setObjectName("mutedLabel")
+        url_row.addWidget(self._vip_url_lbl)
+
+        self.vip_url_edit = QLineEdit(wd_sec)
+        self.vip_url_edit.setFont(make_mono_font(9))
+        self.vip_url_edit.setPlaceholderText(tr("util.vip_url_ph"))
+        self.vip_url_edit.setToolTip(tr("util.vip_url_tip"))
+        self.vip_url_edit.textChanged.connect(self._on_vip_url_text_changed)
+        self.vip_url_edit.editingFinished.connect(self._on_wd_settings_changed)
+        url_row.addWidget(self.vip_url_edit, 1)
+        wd_lay.addLayout(url_row)
+
+        self.vip_url_hint_lbl = QLabel("", wd_sec)
+        self.vip_url_hint_lbl.setObjectName("warnLabel")
+        self.vip_url_hint_lbl.setWordWrap(True)
+        self.vip_url_hint_lbl.setVisible(False)
+        wd_lay.addWidget(self.vip_url_hint_lbl)
+
+        # World load delay (5-120s, default 20s) + Soft Reconnect click
+        delay_row = QHBoxLayout()
+        delay_row.setSpacing(6)
+        self._delay_lbl = QLabel(tr("util.relaunch_delay_lbl"), wd_sec)
         self._delay_lbl.setObjectName("mutedLabel")
-        place_row.addWidget(self._delay_lbl)
+        delay_row.addWidget(self._delay_lbl)
 
-        self.load_delay_spin = QDoubleSpinBox(wd_sec)
-        self.load_delay_spin.setRange(3.0, 120.0)
-        self.load_delay_spin.setDecimals(0)
-        self.load_delay_spin.setValue(15.0)
-        self.load_delay_spin.setSuffix(tr("afk.sec_suffix"))
-        self.load_delay_spin.setFixedWidth(56)
-        self.load_delay_spin.setToolTip(tr("util.load_delay_tip"))
-        self.load_delay_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
-        self.load_delay_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.load_delay_spin.editingFinished.connect(self._on_wd_settings_changed)
-        place_row.addWidget(self.load_delay_spin)
-        wd_lay.addLayout(place_row)
+        self.relaunch_delay_spin = QSpinBox(wd_sec)
+        self.relaunch_delay_spin.setRange(5, 120)
+        self.relaunch_delay_spin.setValue(20)
+        self.relaunch_delay_spin.setSuffix(tr("afk.sec_suffix"))
+        self.relaunch_delay_spin.setFixedWidth(54)
+        self.relaunch_delay_spin.setToolTip(tr("util.relaunch_delay_tip"))
+        self.relaunch_delay_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.relaunch_delay_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.relaunch_delay_spin.editingFinished.connect(self._on_wd_settings_changed)
+        delay_row.addWidget(self.relaunch_delay_spin)
 
-        link_row = QHBoxLayout()
-        link_row.setSpacing(6)
-        self._link_lbl = QLabel(tr("util.link_code"), wd_sec)
-        self._link_lbl.setObjectName("mutedLabel")
-        link_row.addWidget(self._link_lbl)
+        delay_row.addStretch(1)
 
-        self.link_code_edit = QLineEdit(wd_sec)
-        self.link_code_edit.setFont(make_mono_font(9))
-        self.link_code_edit.setPlaceholderText(tr("util.link_code_ph"))
-        self.link_code_edit.setToolTip(tr("util.link_code_tip"))
-        self.link_code_edit.editingFinished.connect(self._on_wd_settings_changed)
-        link_row.addWidget(self.link_code_edit, 1)
-        wd_lay.addLayout(link_row)
-
-        # Post-reconnect & soft click actions
-        soft_row = QHBoxLayout()
-        soft_row.setSpacing(6)
         self._soft_lbl = QLabel(tr("util.soft_reconnect"), wd_sec)
         self._soft_lbl.setObjectName("mutedLabel")
         self._soft_lbl.setToolTip(tr("util.soft_reconnect_tip"))
-        soft_row.addWidget(self._soft_lbl, 1)
+        delay_row.addWidget(self._soft_lbl)
         self.wd_soft_switch = AnimatedToggleSwitch(
             wd_sec, checked=True, track_on=TOKENS.accent_primary, width=34, height=18
         )
         self.wd_soft_switch.setToolTip(tr("util.soft_reconnect_tip"))
         self.wd_soft_switch.toggled.connect(self._on_wd_settings_changed)
-        soft_row.addWidget(self.wd_soft_switch)
-        wd_lay.addLayout(soft_row)
+        delay_row.addWidget(self.wd_soft_switch)
+        wd_lay.addLayout(delay_row)
 
         auto_row1 = QHBoxLayout()
         auto_row1.setSpacing(6)
@@ -323,6 +331,7 @@ class UtilitiesTab(QWidget):
 
         self.wd_status_lbl = QLabel(tr("util.wd_status", status=tr("wd.off")), wd_sec)
         self.wd_status_lbl.setObjectName("dimLabel")
+        self.wd_status_lbl.setWordWrap(True)
         self.wd_status_lbl.setToolTip(tr("util.wd_status_tip"))
         wd_lay.addWidget(self.wd_status_lbl)
 
@@ -357,16 +366,16 @@ class UtilitiesTab(QWidget):
         self.ac_only_roblox_switch.setToolTip(tr("util.only_roblox_tip"))
 
         self._wd_title.setText(tr("util.wd_title"))
-        self._place_lbl.setText(tr("util.place_id"))
-        self.place_id_edit.setPlaceholderText(tr("util.place_id_ph"))
-        self.place_id_edit.setToolTip(tr("util.place_id_tip"))
-        self._delay_lbl.setText(tr("util.load_delay"))
-        with QSignalBlocker(self.load_delay_spin):
-            self.load_delay_spin.setSuffix(tr("afk.sec_suffix"))
-        self.load_delay_spin.setToolTip(tr("util.load_delay_tip"))
-        self._link_lbl.setText(tr("util.link_code"))
-        self.link_code_edit.setPlaceholderText(tr("util.link_code_ph"))
-        self.link_code_edit.setToolTip(tr("util.link_code_tip"))
+        self._relaunch_lbl.setText(tr("util.relaunch_lbl"))
+        self._relaunch_lbl.setToolTip(tr("util.relaunch_tip"))
+        self.wd_relaunch_switch.setToolTip(tr("util.relaunch_tip"))
+        self._vip_url_lbl.setText(tr("util.vip_url_lbl"))
+        self.vip_url_edit.setPlaceholderText(tr("util.vip_url_ph"))
+        self.vip_url_edit.setToolTip(tr("util.vip_url_tip"))
+        self._delay_lbl.setText(tr("util.relaunch_delay_lbl"))
+        with QSignalBlocker(self.relaunch_delay_spin):
+            self.relaunch_delay_spin.setSuffix(tr("afk.sec_suffix"))
+        self.relaunch_delay_spin.setToolTip(tr("util.relaunch_delay_tip"))
         self._soft_lbl.setText(tr("util.soft_reconnect"))
         self._soft_lbl.setToolTip(tr("util.soft_reconnect_tip"))
         self.wd_soft_switch.setToolTip(tr("util.soft_reconnect_tip"))
@@ -379,6 +388,7 @@ class UtilitiesTab(QWidget):
                 self.wd_macro_combo.setItemText(0, tr("util.current_profile"))
         self.wd_macro_switch.setToolTip(tr("util.auto_macro_sw_tip"))
         self.wd_status_lbl.setToolTip(tr("util.wd_status_tip"))
+        self._update_vip_url_validation()
         self.set_watchdog_status(self.service.watchdog.status_summary)
 
     def set_watchdog_status(self, status_text: str) -> None:
@@ -417,13 +427,22 @@ class UtilitiesTab(QWidget):
 
             # Watchdog
             wd = self.service.reconnect_config
-            self.wd_switch.setChecked(bool(wd.get("enabled", False)))
-            self.place_id_edit.setText(str(wd.get("place_id", "")))
-            self.link_code_edit.setText(str(wd.get("link_code", "")))
-            self.load_delay_spin.setValue(float(wd.get("load_delay_sec", 15.0)))
-            self.wd_afk_switch.setChecked(bool(wd.get("auto_start_afk", True)))
-            self.wd_macro_switch.setChecked(bool(wd.get("auto_start_macro", False)))
-            self.wd_soft_switch.setChecked(bool(wd.get("soft_reconnect", True)))
+            with QSignalBlocker(self.wd_switch):
+                self.wd_switch.setChecked(bool(wd.get("enabled", False)))
+            with QSignalBlocker(self.wd_relaunch_switch):
+                self.wd_relaunch_switch.setChecked(bool(wd.get("auto_relaunch_enabled", False)))
+            with QSignalBlocker(self.vip_url_edit):
+                if not self.vip_url_edit.hasFocus():
+                    self.vip_url_edit.setText(str(wd.get("vip_server_url", "")))
+            with QSignalBlocker(self.relaunch_delay_spin):
+                self.relaunch_delay_spin.setValue(int(wd.get("relaunch_load_delay", 20)))
+            with QSignalBlocker(self.wd_afk_switch):
+                self.wd_afk_switch.setChecked(bool(wd.get("auto_start_afk", True)))
+            with QSignalBlocker(self.wd_macro_switch):
+                self.wd_macro_switch.setChecked(bool(wd.get("auto_start_macro", False)))
+            with QSignalBlocker(self.wd_soft_switch):
+                self.wd_soft_switch.setChecked(bool(wd.get("soft_reconnect", True)))
+            self._update_vip_url_validation()
             self.set_watchdog_status(self.service.watchdog.status_summary)
 
             profiles = self.service.list_profiles()
@@ -489,21 +508,72 @@ class UtilitiesTab(QWidget):
             }
         )
 
+    def _update_vip_url_validation(self) -> tuple[bool, str | None, str]:
+        raw = self.vip_url_edit.text().strip()
+        if not raw:
+            self.vip_url_edit.setProperty("valid", "")
+            refresh_style(self.vip_url_edit)
+            self.vip_url_hint_lbl.setVisible(False)
+            self.vip_url_hint_lbl.setText("")
+            return True, None, ""
+        parsed_uri = parse_roblox_launch_uri(raw)
+        if parsed_uri is not None:
+            self.vip_url_edit.setProperty("valid", "true")
+            refresh_style(self.vip_url_edit)
+            self.vip_url_hint_lbl.setVisible(False)
+            self.vip_url_hint_lbl.setText("")
+            return True, parsed_uri, ""
+        warn_msg = (
+            tr("util.vip_url_share_warn")
+            if is_roblox_share_url(raw)
+            else tr("util.vip_url_invalid")
+        )
+        self.vip_url_edit.setProperty("valid", "false")
+        refresh_style(self.vip_url_edit)
+        self.vip_url_hint_lbl.setText(warn_msg)
+        self.vip_url_hint_lbl.setVisible(True)
+        return False, None, warn_msg
+
+    def _on_vip_url_text_changed(self, _text: str) -> None:
+        if self._syncing:
+            return
+        self._update_vip_url_validation()
+
     def _on_wd_settings_changed(self) -> None:
         if self._syncing:
             return
-        place_id = "".join(ch for ch in self.place_id_edit.text() if ch.isdigit())
+        vip_url = self.vip_url_edit.text().strip()
+        is_valid, parsed_uri, warn_msg = self._update_vip_url_validation()
         enabled = self.wd_switch.isChecked()
+        auto_relaunch = self.wd_relaunch_switch.isChecked()
         soft_reconnect = self.wd_soft_switch.isChecked()
-        if enabled and not place_id and not soft_reconnect:
-            self.controller.toastRequested.emit(tr("util.wd_need_place_id"), "warning")
+        relaunch_delay = int(self.relaunch_delay_spin.value())
+
+        if vip_url and not is_valid and warn_msg:
+            self.controller.toastRequested.emit(warn_msg, "warning")
+
+        if enabled and not soft_reconnect and (not auto_relaunch or parsed_uri is None):
+            self.controller.toastRequested.emit(tr("util.wd_need_url_or_soft"), "warning")
             enabled = False
+
+        place_id = ""
+        link_code = ""
+        if parsed_uri is not None:
+            from urllib.parse import parse_qs
+
+            qs = parse_qs(parsed_uri.split("://", 1)[1], keep_blank_values=False)
+            place_id = (qs.get("placeId") or [""])[0]
+            link_code = (qs.get("linkCode") or [""])[0]
+
         self.service.update_reconnect_config(
             {
                 "enabled": enabled,
+                "vip_server_url": vip_url,
+                "auto_relaunch_enabled": auto_relaunch,
+                "relaunch_load_delay": relaunch_delay,
                 "place_id": place_id,
-                "link_code": self.link_code_edit.text().strip(),
-                "load_delay_sec": float(self.load_delay_spin.value()),
+                "link_code": link_code,
+                "load_delay_sec": float(relaunch_delay),
                 "auto_start_afk": self.wd_afk_switch.isChecked(),
                 "auto_start_macro": self.wd_macro_switch.isChecked(),
                 "macro_profile": self.wd_macro_combo.currentData(),

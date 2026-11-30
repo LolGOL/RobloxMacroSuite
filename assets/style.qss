@@ -82,6 +82,11 @@ QLabel#dimLabel {
     font-size: 10px;
 }
 
+QLabel#warnLabel {
+    color: #F5A3A3;
+    font-size: 10px;
+}
+
 QLabel#monoLabel {
     font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", monospace;
     font-size: 11px;
@@ -389,6 +394,14 @@ QSpinBox, QDoubleSpinBox {
 
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {
     border-color: rgba(255, 255, 255, 0.14);
+}
+
+QLineEdit[valid="true"] {
+    border-color: rgba(16, 185, 129, 130);
+}
+
+QLineEdit[valid="false"] {
+    border-color: rgba(239, 68, 68, 170);
 }
 
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {

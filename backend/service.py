@@ -263,6 +263,8 @@ class MacroSuiteService:
 
         self._last_roblox_action_ts: float = time.monotonic()
         self._last_uipi_emit_ts: float = 0.0
+        self._wd_resume_macro: bool = False
+        self._wd_resume_afk: bool = False
 
         self.recorder = MacroRecorder(
             ignored_keys=self._ignored_keys_from_hotkeys(),
@@ -1007,6 +1009,9 @@ class MacroSuiteService:
 
     def stop_all(self) -> None:
         was_running = self.is_any_active
+        with self._state_lock:
+            self._wd_resume_macro = False
+            self._wd_resume_afk = False
         if self.recorder.is_recording:
             self.stop_recording()
         if self.player.is_playing:
@@ -1064,6 +1069,10 @@ class MacroSuiteService:
         sanitized = self.config_manager.sanitize_reconnect(merged)
         self.reconnect_config = sanitized
         self.config_manager.save_reconnect(sanitized)
+        if not sanitized.get("enabled"):
+            with self._state_lock:
+                self._wd_resume_macro = False
+                self._wd_resume_afk = False
         self._emit_state_changed()
         return dict(self.reconnect_config)
 
@@ -1074,6 +1083,9 @@ class MacroSuiteService:
         self.watchdog.stop()
 
     def _handle_watchdog_before_relaunch(self) -> None:
+        with self._state_lock:
+            self._wd_resume_macro = self._wd_resume_macro or self.player.is_playing
+            self._wd_resume_afk = self._wd_resume_afk or self.anti_afk.is_running
         if self.player.is_playing:
             self.player.stop(wait=True, timeout=1.0)
         if self.anti_afk.is_running:
@@ -1086,12 +1098,21 @@ class MacroSuiteService:
             self._last_roblox_action_ts = time.monotonic()
             cfg = dict(self.reconnect_config)
             cur_profile = self.current_profile_name
+            resume_macro = self._wd_resume_macro
+            resume_afk = self._wd_resume_afk
+            self._wd_resume_macro = False
+            self._wd_resume_afk = False
 
-        if cfg.get("auto_start_afk") and not self.anti_afk.is_running:
+        if (resume_afk or cfg.get("auto_start_afk")) and not self.anti_afk.is_running:
             self.toggle_anti_afk()
-        if cfg.get("auto_start_macro"):
+        if resume_macro or cfg.get("auto_start_macro"):
             prof = cfg.get("macro_profile")
-            if prof and prof != cur_profile and self.profile_manager.profile_exists(str(prof)):
+            if (
+                cfg.get("auto_start_macro")
+                and prof
+                and prof != cur_profile
+                and self.profile_manager.profile_exists(str(prof))
+            ):
                 try:
                     self.load_profile(str(prof))
                 except Exception as exc:

@@ -210,6 +210,11 @@ QLabel#dimLabel {{
     font-size: 10px;
 }}
 
+QLabel#warnLabel {{
+    color: {t.danger_text};
+    font-size: 10px;
+}}
+
 QLabel#monoLabel {{
     font-family: {t.font_mono};
     font-size: 11px;
@@ -517,6 +522,14 @@ QSpinBox, QDoubleSpinBox {{
 
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
     border-color: {t.border_bevel_hover};
+}}
+
+QLineEdit[valid="true"] {{
+    border-color: rgba(16, 185, 129, 130);
+}}
+
+QLineEdit[valid="false"] {{
+    border-color: rgba(239, 68, 68, 170);
 }}
 
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{

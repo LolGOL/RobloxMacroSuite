@@ -47,6 +47,7 @@ class SmokeTests(unittest.TestCase):
         import core.profile_manager
         import core.recorder
         import core.roblox_detector
+        import core.roblox_uri
         import core.win_input
         import main
         import ui
@@ -1310,6 +1311,283 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual((edited["x"], edited["y"]), (320, 540))
         overlay.close_overlay()
         host.close()
+
+    def test_parse_roblox_launch_uri_and_share_detection(self) -> None:
+        from core.roblox_uri import is_roblox_share_url, parse_roblox_launch_uri
+
+        # Web URL with privateServerLinkCode
+        self.assertEqual(
+            parse_roblox_launch_uri(
+                "https://www.roblox.com/games/2753915549/Blox-Fruits?privateServerLinkCode=VIP_987-ab"
+            ),
+            "roblox://placeId=2753915549&linkCode=VIP_987-ab",
+        )
+        # Web URL without privateServerLinkCode, including localized path & no scheme
+        self.assertEqual(
+            parse_roblox_launch_uri("https://www.roblox.com/games/2753915549/Blox-Fruits"),
+            "roblox://placeId=2753915549",
+        )
+        self.assertEqual(
+            parse_roblox_launch_uri("www.roblox.com/ru/games/155615604/Prison-Life?foo=bar"),
+            "roblox://placeId=155615604",
+        )
+        # Direct roblox:// URI forms normalized
+        self.assertEqual(
+            parse_roblox_launch_uri("roblox://placeId=2753915549&linkCode=abc123"),
+            "roblox://placeId=2753915549&linkCode=abc123",
+        )
+        self.assertEqual(
+            parse_roblox_launch_uri("roblox://experiences/start?placeid=2753915549&privateServerLinkCode=XYZ"),
+            "roblox://placeId=2753915549&linkCode=XYZ",
+        )
+        self.assertEqual(
+            parse_roblox_launch_uri("roblox://placeId=2753915549"),
+            "roblox://placeId=2753915549",
+        )
+        # Empty, invalid, and short share URLs
+        self.assertIsNone(parse_roblox_launch_uri(""))
+        self.assertIsNone(parse_roblox_launch_uri("   "))
+        self.assertIsNone(parse_roblox_launch_uri("https://example.com/games/12345"))
+        self.assertIsNone(parse_roblox_launch_uri("https://www.roblox.com/home"))
+        self.assertIsNone(parse_roblox_launch_uri("roblox://placeId=notdigits"))
+        share_url = "https://www.roblox.com/share?code=f01a2b3c4d&type=Server"
+        self.assertIsNone(parse_roblox_launch_uri(share_url))
+        self.assertTrue(is_roblox_share_url(share_url))
+        self.assertTrue(is_roblox_share_url("roblox.com/share?code=abc123"))
+        self.assertFalse(is_roblox_share_url("https://www.roblox.com/games/2753915549/Game"))
+
+    def test_watchdog_vip_relaunch_crash_resume_and_rate_limit(self) -> None:
+        from backend.reconnect_watchdog import ReconnectWatchdog, RobloxLogWatcher
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.profile_manager import ProfileManager
+        from core.roblox_detector import RobloxState
+
+        # 1. Log watcher recognizes Error 279 and 529
+        with tempfile.TemporaryDirectory() as tmp:
+            logs_dir = Path(tmp) / "logs"
+            logs_dir.mkdir()
+            log_file = logs_dir / "client_02.log"
+            log_file.write_text("2026-11-30 Joining game\n", encoding="utf-8")
+            lw = RobloxLogWatcher(logs_dir=logs_dir)
+            self.assertIsNone(lw.poll_disconnect_reason())
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write("2026-11-30 Error code: 279 Connection failed\n")
+            self.assertIn("279", str(lw.poll_disconnect_reason()))
+            with log_file.open("a", encoding="utf-8") as fh:
+                fh.write("2026-11-30 Error code: 529 HTTP service unavailable\n")
+            self.assertIn("529", str(lw.poll_disconnect_reason()))
+
+        # 2. ConfigManager persists vip_server_url, auto_relaunch_enabled, relaunch_load_delay
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            pm = ProfileManager(tmp_path / "profiles")
+            cm.save_reconnect(
+                {
+                    "enabled": True,
+                    "vip_server_url": "https://www.roblox.com/games/2753915549/Blox-Fruits?privateServerLinkCode=VIP77",
+                    "auto_relaunch_enabled": True,
+                    "relaunch_load_delay": 25,
+                    "auto_start_afk": False,
+                    "auto_start_macro": False,
+                    "soft_reconnect": True,
+                }
+            )
+            loaded_wd = cm.load()["reconnect"]
+            self.assertTrue(loaded_wd["auto_relaunch_enabled"])
+            self.assertEqual(loaded_wd["relaunch_load_delay"], 25)
+            self.assertIn("privateServerLinkCode=VIP77", loaded_wd["vip_server_url"])
+            self.assertEqual(ConfigManager.sanitize_reconnect({"relaunch_load_delay": 1})["relaunch_load_delay"], 5)
+            self.assertEqual(ConfigManager.sanitize_reconnect({"relaunch_load_delay": 999})["relaunch_load_delay"], 120)
+
+            # 3. Scenario 1: Disconnect with VIP URL skips soft-click, terminates process, launches roblox://,
+            # waits for get_roblox_client_rect() and load delay, and resumes BOTH MacroPlayer & Anti-AFK
+            svc = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            svc.steps = [{"type": "wait", "delay": 0.05}]
+            svc.reconnect_config["relaunch_load_delay"] = 0  # speed up test
+            svc.watchdog = ReconnectWatchdog(
+                get_config=lambda: dict(svc.reconnect_config),
+                get_inactivity_elapsed=svc.get_inactivity_elapsed,
+                on_status=svc._emit_status,
+                on_toast=svc._emit_toast,
+                on_before_relaunch=svc._handle_watchdog_before_relaunch,
+                on_reconnected=svc._handle_watchdog_reconnected,
+                launch_cooldown_sec=30.0,
+                crash_relaunch_delay_sec=0.01,
+                max_relaunch_attempts=3,
+                window_wait_timeout_sec=2.0,
+                poll_interval_sec=0.05,
+            )
+
+            launched_uris: list[str] = []
+            resumed: list[str] = []
+            with (
+                mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
+                mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
+                mock.patch.object(svc.player, "stop"),
+                mock.patch.object(svc.anti_afk, "stop"),
+                mock.patch.object(svc, "toggle_anti_afk", side_effect=lambda: resumed.append("afk") or True),
+                mock.patch.object(svc, "start_playback", side_effect=lambda: resumed.append("macro") or True),
+                mock.patch.object(svc.watchdog, "_try_soft_reconnect_click") as soft_mock,
+                mock.patch("core.roblox_detector.terminate_roblox_processes", return_value=1) as term_mock,
+                mock.patch("backend.reconnect_watchdog.os.startfile", side_effect=lambda uri: launched_uris.append(uri), create=True),
+                mock.patch("core.roblox_detector.get_roblox_state", return_value=RobloxState.FOREGROUND),
+                mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(0, 0, 1280, 720)),
+                mock.patch("backend.reconnect_watchdog.is_disconnect_banner_visible", return_value=False),
+                mock.patch.object(svc.watchdog._log_watcher, "poll_disconnect_reason", return_value=None),
+            ):
+                svc.watchdog._perform_reconnect(
+                    svc.reconnect_config,
+                    "разрыв в логе Roblox (Error code: 277)",
+                    allow_soft=True,
+                    is_crash=False,
+                )
+
+            soft_mock.assert_not_called()
+            term_mock.assert_called_once()
+            self.assertEqual(launched_uris, ["roblox://placeId=2753915549&linkCode=VIP77"])
+            self.assertEqual(resumed, ["afk", "macro"])
+
+            # 4. Scenario 2: Silent crash (NOT_RUNNING -> FOREGROUND) relaunches without terminate_roblox_processes
+            launched_uris.clear()
+            resumed.clear()
+            svc.watchdog._last_launch_ts = None
+            state_seq = [RobloxState.NOT_RUNNING, RobloxState.FOREGROUND, RobloxState.FOREGROUND]
+            with (
+                mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, side_effect=[False, False, False]),
+                mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
+                mock.patch.object(svc.anti_afk, "stop"),
+                mock.patch.object(svc, "toggle_anti_afk", side_effect=lambda: resumed.append("afk") or True),
+                mock.patch("core.roblox_detector.terminate_roblox_processes") as term_crash_mock,
+                mock.patch("backend.reconnect_watchdog.os.startfile", side_effect=lambda uri: launched_uris.append(uri), create=True),
+                mock.patch("core.roblox_detector.get_roblox_state", side_effect=lambda: state_seq.pop(0) if state_seq else RobloxState.FOREGROUND),
+                mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(100, 100, 900, 700)),
+                mock.patch("backend.reconnect_watchdog.is_disconnect_banner_visible", return_value=False),
+                mock.patch.object(svc.watchdog._log_watcher, "poll_disconnect_reason", return_value=None),
+            ):
+                svc.watchdog._perform_reconnect(
+                    svc.reconnect_config,
+                    "процесс Roblox закрыт",
+                    allow_soft=False,
+                    is_crash=True,
+                )
+
+            term_crash_mock.assert_not_called()
+            self.assertEqual(launched_uris, ["roblox://placeId=2753915549&linkCode=VIP77"])
+            self.assertEqual(resumed, ["afk"])
+
+            # 5. Fallback to soft-click when vip_server_url is not set
+            no_url_cfg = dict(svc.reconnect_config)
+            no_url_cfg["vip_server_url"] = ""
+            no_url_cfg["place_id"] = ""
+            no_url_cfg["link_code"] = ""
+            with (
+                mock.patch.object(svc.watchdog, "_try_soft_reconnect_click", return_value=True) as soft_fb_mock,
+                mock.patch("backend.reconnect_watchdog.os.startfile", create=True) as start_fb_mock,
+            ):
+                svc.watchdog._perform_reconnect(no_url_cfg, "banner", allow_soft=True, is_crash=False)
+            soft_fb_mock.assert_called_once()
+            start_fb_mock.assert_not_called()
+
+            # 6. Anti-spam rate limit (30s cooldown) & consecutive attempt cap
+            launched_uris.clear()
+            svc.watchdog._last_launch_ts = None
+            svc.watchdog.reset_attempt_limits()
+            fake_clock = [100.0]
+
+            def fake_monotonic() -> float:
+                return fake_clock[0]
+
+            def fake_wait(seconds: float) -> bool:
+                fake_clock[0] += max(0.01, float(seconds))
+                return False
+
+            with (
+                mock.patch("backend.reconnect_watchdog.time.monotonic", side_effect=fake_monotonic),
+                mock.patch.object(svc.watchdog._stop_event, "wait", side_effect=fake_wait),
+                mock.patch("backend.reconnect_watchdog.os.startfile", side_effect=lambda uri: launched_uris.append(uri), create=True),
+                mock.patch("core.roblox_detector.get_roblox_state", return_value=RobloxState.NOT_RUNNING),
+                mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=None),
+            ):
+                # Attempt 1 succeeds at t=100, fails window check (no window)
+                fake_clock[0] = 100.0
+                svc.watchdog._window_wait_timeout_sec = 0.05
+                svc.watchdog._perform_reconnect(svc.reconnect_config, "crash", is_crash=True)
+                self.assertEqual(len(launched_uris), 1)
+
+                # At t=110 (within 30s cooldown), blocked
+                fake_clock[0] = 110.0
+                svc.watchdog._perform_reconnect(svc.reconnect_config, "crash", is_crash=True)
+                self.assertEqual(len(launched_uris), 1)
+
+                # Attempts 2 & 3 at t=140 and t=180 hit max_relaunch_attempts=3
+                fake_clock[0] = 140.0
+                svc.watchdog._perform_reconnect(svc.reconnect_config, "crash", is_crash=True)
+                fake_clock[0] = 180.0
+                svc.watchdog._perform_reconnect(svc.reconnect_config, "crash", is_crash=True)
+                self.assertEqual(len(launched_uris), 3)
+                self.assertTrue(svc.watchdog._limit_reached)
+
+                # Attempt 4 at t=220 is refused because limit was reached
+                fake_clock[0] = 220.0
+                svc.watchdog._perform_reconnect(svc.reconnect_config, "crash", is_crash=True)
+                self.assertEqual(len(launched_uris), 3)
+
+    def test_utilities_tab_vip_url_validation_and_geometry(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        from backend.qt_bridge import BackendController
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.profile_manager import ProfileManager
+        from ui.app import RobloxMacroApp
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            cm.save_app({"language": "ru"})
+            pm = ProfileManager(tmp_path / "profiles")
+            service = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            controller = BackendController(service=service)
+            with (
+                mock.patch.object(service, "start_hotkeys"),
+                mock.patch.object(controller._monitor, "start"),
+            ):
+                win = RobloxMacroApp(controller=controller)
+                win.show()
+                win.carousel.switch_to(2, animate=False)
+                app.processEvents()
+
+                ut = win.utilities_tab
+                self.assertEqual(ut.relaunch_delay_spin.minimum(), 5)
+                self.assertEqual(ut.relaunch_delay_spin.maximum(), 120)
+                self.assertEqual(ut.relaunch_delay_spin.value(), 20)
+
+                # Short share link shows clear warning and stays inside 412x576
+                ut.vip_url_edit.setText("https://www.roblox.com/share?code=abc123&type=Server")
+                app.processEvents()
+                self.assertTrue(ut.vip_url_hint_lbl.isVisible())
+                self.assertEqual(ut.vip_url_edit.property("valid"), "false")
+                self.assertIn("placeId", ut.vip_url_hint_lbl.text())
+                self.assertLessEqual(ut.sizeHint().height(), 500)
+
+                # Valid VIP URL clears warning and persists config
+                ut.vip_url_edit.setText("https://www.roblox.com/games/2753915549/Blox-Fruits?privateServerLinkCode=VIP1")
+                ut.wd_relaunch_switch.setChecked(True)
+                ut.relaunch_delay_spin.setValue(35)
+                ut._on_wd_settings_changed()
+                app.processEvents()
+                self.assertFalse(ut.vip_url_hint_lbl.isVisible())
+                self.assertEqual(ut.vip_url_edit.property("valid"), "true")
+                self.assertTrue(service.reconnect_config["auto_relaunch_enabled"])
+                self.assertEqual(service.reconnect_config["relaunch_load_delay"], 35)
+                self.assertEqual(cm.load()["reconnect"]["relaunch_load_delay"], 35)
+
+                win.quit_application()
+                app.processEvents()
 
 
 if __name__ == "__main__":
