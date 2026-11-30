@@ -525,6 +525,32 @@ QProgressBar::chunk {
     border-radius: 3px;
 }
 
+/* Calm Obsidian Horizontal Slider */
+QSlider::groove:horizontal {
+    background-color: #111215;
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    height: 4px;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background-color: #10B981;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    background-color: #ECEEF2;
+    border: none;
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}
+
+QSlider::handle:horizontal:hover {
+    background-color: #FFFFFF;
+}
+
 /* Toast, Modal & Tooltips */
 QFrame#toastBanner {
     background-color: #181A1F;

@@ -653,6 +653,32 @@ QProgressBar::chunk {{
     border-radius: 3px;
 }}
 
+/* Calm Obsidian Horizontal Slider */
+QSlider::groove:horizontal {{
+    background-color: {t.surface_recessed};
+    border: 1px solid {t.border_slot};
+    height: 4px;
+    border-radius: 2px;
+}}
+
+QSlider::sub-page:horizontal {{
+    background-color: {t.signal_active};
+    border-radius: 2px;
+}}
+
+QSlider::handle:horizontal {{
+    background-color: {t.ink_primary};
+    border: none;
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}}
+
+QSlider::handle:horizontal:hover {{
+    background-color: {t.accent_hover};
+}}
+
 /* Toast, Modal & Tooltips */
 QFrame#toastBanner {{
     background-color: {t.surface_section};

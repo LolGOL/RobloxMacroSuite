@@ -1220,8 +1220,9 @@ class InlineModalOverlay(QFrame):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
+        self.setObjectName("scrimOverlay")
         self.setStyleSheet(
-            f"background-color: {TOKENS.surface_scrim}; border-radius: {TOKENS.radius_window}px;"
+            f"#scrimOverlay {{ background-color: {TOKENS.surface_scrim}; border-radius: {TOKENS.radius_window}px; }}"
         )
         self.hide()
         self._on_submit: Callable[[str], None] | None = None
@@ -1476,8 +1477,9 @@ class ManualStepOverlay(QFrame):
 
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
+        self.setObjectName("scrimOverlay")
         self.setStyleSheet(
-            f"background-color: {TOKENS.surface_scrim}; border-radius: {TOKENS.radius_window}px;"
+            f"#scrimOverlay {{ background-color: {TOKENS.surface_scrim}; border-radius: {TOKENS.radius_window}px; }}"
         )
         self.hide()
         self._on_submit: Callable[[list[dict[str, object]]], None] | None = None

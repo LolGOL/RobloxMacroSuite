@@ -1709,6 +1709,7 @@ class SmokeTests(unittest.TestCase):
         submitted: list[list[dict[str, object]]] = []
 
         overlay.open_image_dialog(lambda st: submitted.append(st), kind="click_image", start_snipper=False)
+        self.assertEqual(overlay.objectName(), "scrimOverlay")
         # Empty template cannot be submitted
         overlay._accept()
         self.assertEqual(len(submitted), 0)
