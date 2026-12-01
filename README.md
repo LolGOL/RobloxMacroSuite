@@ -57,7 +57,8 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 ## ✨ Key Features
 
 * **Window-Relative Coordinates (`0.0–1.0`):** Records mouse actions and pixel checks relative to the inner Roblox client area (`GetClientRect` + `ClientToScreen`), ignoring Windows titlebar offsets. Share `.json` profiles across `1080p`, `2K`, `4K`, or windowed modes without broken clicks (with full backward compatibility for legacy absolute coordinates).
-* **Screen Region Snipper & Template Matching:** Built-in `Win+Shift+S`-style screen snipper and lightweight `numpy` Normalized Cross-Correlation (`NCC`) vision engine — zero OpenCV bloat. Use **`Find & Click Image`** (`click_image`) and **`Wait for Image`** (`wait_image`) steps to interact with dynamic UI buttons, minigames, and full-bag alerts. Templates are embedded as `base64` directly inside your `.json` profile.
+* **Screen Region Snipper & Fast Template Matching:** Built-in `Win+Shift+S`-style screen snipper and lightweight `numpy` Normalized Cross-Correlation (`NCC`) vision engine — zero OpenCV bloat. Use **`Find & Click Image`** (`click_image`, with optional **Turbo / Instant mode** or **Keyboard Keypress** trigger for fast QTEs) and **`Wait for Image`** (`wait_image`). Templates are embedded as `base64` directly inside your `.json` profile.
+* **Built-In GitHub Auto-Updater:** Check for new releases, inspect changelogs, and download & install verified `.exe` updates right from the **Settings** tab without manually hunting for files.
 * **VIP Server & Crash Watchdog:** Monitors Roblox logs (`Error 267 / 277 / 278 / 279 / 529`) and process health. Automatically relaunches closed or disconnected clients straight into your private VIP server (`roblox://placeId=...&linkCode=...`), waits for map loading, and resumes your active Macro and Anti-AFK routines.
 * **Humanized Bezier Mouse Movement:** Smooth, organic cursor trajectories with micro-jitter and variable speed instead of robotic instant teleports.
 * **Visual Step Editor & Mini-HUD:** Edit delays, coordinates, thresholds, and image steps (double-click any row or use `+ Img`), plus an always-on-top compact Mini-HUD overlay.
@@ -65,12 +66,13 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 
 ## 🆚 Why Roblox Macro Suite vs. TinyTask?
 
-| Feature | TinyTask | Roblox Macro Suite `v1.4.0` |
+| Feature | TinyTask | Roblox Macro Suite `v1.4.1` |
 | :--- | :---: | :---: |
 | **Window-Relative Coords (Multi-Resolution)** | ❌ Fixed screen pixels | ✅ Auto-scales to any window size |
-| **Find & Click / Wait for Image** | ❌ | ✅ Built-in Region Snipper + `base64` templates |
+| **Image Search + Turbo / Keypress Triggers** | ❌ | ✅ Built-in Region Snipper + `base64` templates |
+| **Built-In One-Click Auto-Updater** | ❌ | ✅ GitHub Releases check & self-update |
 | **VIP Server Reconnect & Crash Relaunch** | ❌ | ✅ `roblox://` auto-relaunch + auto-resume |
-| **Humanized Bezier Cursor Paths** | ❌ Linear / instant | ✅ Natural curves + jitter |
+| **Humanized Bezier Cursor Paths** | ❌ Linear / instant | ✅ Natural curves + jitter (or instant Turbo) |
 | **Visual Step-by-Step Editor** | ❌ Blind binary `.rec` | ✅ Editable & portable `.json` profiles |
 | **Anti-AFK & Compact Mini-HUD** | ❌ | ✅ Built-in |
 | **Memory Injection / DLL Hooks** | ✅ External | ✅ 100% External WinAPI (`SendInput`) |
