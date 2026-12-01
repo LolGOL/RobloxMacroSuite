@@ -420,6 +420,8 @@ class MacroPlayer:
         threshold = max(0.5, min(1.0, float(step.get("threshold", vision.DEFAULT_MATCH_THRESHOLD))))
         timeout_sec = max(0.0, float(step.get("timeout_sec", 10.0)))
         on_timeout = str(step.get("on_timeout", "continue")).strip().lower()
+        fast_mode = stype == "click_image" and bool(step.get("fast_mode", False))
+        poll_interval = 0.05 if fast_mode else 0.18
         size = step.get("template_size") or [template_rgb.shape[1], template_rgb.shape[0]]
         self._emit_status(
             tr("player.image_searching", w=int(size[0]), h=int(size[1]), thr=int(round(threshold * 100)))
@@ -430,6 +432,7 @@ class MacroPlayer:
             threshold=threshold,
             timeout_sec=timeout_sec,
             require_roblox=require_roblox,
+            poll_interval=poll_interval,
         )
         if stopped or self._stop_event.is_set():
             return False, True
@@ -454,22 +457,51 @@ class MacroPlayer:
             self._emit_status(tr("player.image_found", x=cx, y=cy, conf=int(round(conf * 100))))
             return True, False
 
-        # click_image: smooth Bezier move to match center and LMB click
-        sx, sy = win_input.get_cursor_pos()
-        dist = math.hypot(cx - sx, cy - sy)
-        move_dur = compute_move_duration(dist, min_duration=0.05, max_duration=0.35, speed=speed)
-        check_hwnd = win_input.get_foreground_hwnd() if self._should_require_roblox(require_roblox) else None
-        on_focus_lost = (lambda: self._wait_if_roblox_inactive(require_roblox)) if check_hwnd else None
+        action_type = str(step.get("action_type") or "click").strip().lower()
+        if action_type == "key":
+            key_name = str(step.get("key_name") or "").strip().lower()
+            if not key_name:
+                logger.warning("Image step 'click_image' with action_type='key' has empty key_name — skipping")
+                self._emit_status(tr("player.image_key_missing"))
+                return False, False
+            if not self._wait_if_roblox_inactive(require_roblox):
+                return False, True
+            pressed = win_input.key_down(key_name=key_name)
+            if pressed:
+                with self._input_lock:
+                    self._held_keys[key_name] = (None, None, None)
+                interrupted = self._stop_event.wait(0.03)
+                win_input.key_up(key_name=key_name)
+                with self._input_lock:
+                    self._held_keys.pop(key_name, None)
+                if interrupted:
+                    return False, True
+            self._emit_status(
+                tr("player.image_key_pressed", key=key_name.upper(), x=cx, y=cy, conf=int(round(conf * 100)))
+            )
+            return pressed, False
 
-        moved = win_input.move_mouse_bezier(
-            cx,
-            cy,
-            move_dur,
-            stop_event=self._stop_event,
-            screen_metrics=screen_metrics,
-            check_hwnd=check_hwnd,
-            on_focus_lost=on_focus_lost,
-        )
+        if fast_mode:
+            if not self._wait_if_roblox_inactive(require_roblox):
+                return False, True
+            moved = win_input.move_mouse(cx, cy)
+        else:
+            # click_image: smooth Bezier move to match center and LMB click
+            sx, sy = win_input.get_cursor_pos()
+            dist = math.hypot(cx - sx, cy - sy)
+            move_dur = compute_move_duration(dist, min_duration=0.05, max_duration=0.35, speed=speed)
+            check_hwnd = win_input.get_foreground_hwnd() if self._should_require_roblox(require_roblox) else None
+            on_focus_lost = (lambda: self._wait_if_roblox_inactive(require_roblox)) if check_hwnd else None
+
+            moved = win_input.move_mouse_bezier(
+                cx,
+                cy,
+                move_dur,
+                stop_event=self._stop_event,
+                screen_metrics=screen_metrics,
+                check_hwnd=check_hwnd,
+                on_focus_lost=on_focus_lost,
+            )
         if not moved or self._stop_event.is_set():
             return False, self._stop_event.is_set()
 

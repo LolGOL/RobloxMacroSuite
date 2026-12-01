@@ -1879,6 +1879,238 @@ class SmokeTests(unittest.TestCase):
             player3.stop(wait=True, timeout=1.5)
             self.assertFalse(player3.is_playing)
 
+    def test_click_image_fast_mode_keypress_and_legacy_compat(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        import numpy as np
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication, QWidget
+        from backend.service import format_step_params
+        from core import vision
+        from core.player import MacroPlayer
+        from core.profile_manager import ProfileManager
+        from ui.widgets import ManualStepOverlay
+
+        yy, xx = np.mgrid[0:24, 0:32]
+        tmpl = np.stack(
+            [
+                ((xx * 7 + yy * 3) % 256).astype(np.uint8),
+                ((xx * 5 + yy * 9) % 256).astype(np.uint8),
+                ((xx * 11 + yy * 2) % 256).astype(np.uint8),
+            ],
+            axis=2,
+        )
+        b64 = vision.rgb_array_to_base64(tmpl)
+        blank_frame = np.zeros((160, 200, 3), dtype=np.uint8)
+        matched_frame = blank_frame.copy()
+        matched_frame[50:74, 80:112] = tmpl  # local center (96, 62)
+
+        # 1. fast_mode=True uses poll_interval=0.05 and direct move_mouse (ignoring smooth_mouse=True)
+        fast_events: list[tuple[str, object]] = []
+        poll_intervals: list[float] = []
+        fast_steps = [
+            {
+                "type": "click_image",
+                "template_b64": b64,
+                "template_size": [32, 24],
+                "threshold": 0.85,
+                "timeout_sec": 2.0,
+                "delay": 0.0,
+                "fast_mode": True,
+                "action_type": "click",
+            }
+        ]
+        fast_frames = [
+            (blank_frame, (10, 20, 210, 180)),
+            (matched_frame, (10, 20, 210, 180)),
+        ]
+        player_fast = MacroPlayer()
+        orig_wait = player_fast._wait_for_template
+
+        def spy_wait(*args: object, **kwargs: object) -> tuple[tuple[int, int, float] | None, bool]:
+            poll_intervals.append(float(kwargs.get("poll_interval", 0.0)))
+            return orig_wait(*args, **kwargs)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.object(player_fast, "_wait_for_template", side_effect=spy_wait),
+            mock.patch(
+                "core.vision.capture_region_rgb",
+                side_effect=lambda _rect=None: fast_frames.pop(0) if fast_frames else (matched_frame, (10, 20, 210, 180)),
+            ),
+            mock.patch("core.win_input.move_mouse_bezier") as bezier_mock,
+            mock.patch(
+                "core.win_input.move_mouse",
+                side_effect=lambda x, y: fast_events.append(("move", (x, y))) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_down",
+                side_effect=lambda btn="left": fast_events.append(("down", btn)) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_up",
+                side_effect=lambda btn="left": fast_events.append(("up", btn)) or True,
+            ),
+        ):
+            self.assertTrue(
+                player_fast.start(
+                    steps=fast_steps,
+                    loops=1,
+                    randomize_timing=False,
+                    require_roblox=False,
+                    smooth_mouse=True,
+                )
+            )
+            if player_fast._thread is not None:
+                player_fast._thread.join(timeout=3.0)
+
+        bezier_mock.assert_not_called()
+        self.assertEqual(poll_intervals, [0.05])
+        # (10, 20) + (80, 50) + (16, 12) = (106, 82)
+        self.assertEqual(fast_events, [("move", (106, 82)), ("down", "left"), ("up", "left")])
+        self.assertEqual(format_step_params(fast_steps[0]), "Image 32×24 (≥85%, 2s, Fast)")
+
+        # 2. action_type="key" with key_name="e" triggers key_down/key_up without moving mouse
+        key_events: list[tuple[str, object]] = []
+        key_steps = [
+            {
+                "type": "click_image",
+                "template_b64": b64,
+                "template_size": [32, 24],
+                "threshold": 0.85,
+                "timeout_sec": 2.0,
+                "delay": 0.0,
+                "fast_mode": True,
+                "action_type": "key",
+                "key_name": "e",
+            }
+        ]
+        player_key = MacroPlayer()
+        with (
+            mock.patch("core.vision.capture_region_rgb", return_value=(matched_frame, (0, 0, 200, 160))),
+            mock.patch("core.win_input.move_mouse") as move_mock,
+            mock.patch("core.win_input.move_mouse_bezier") as bezier_mock2,
+            mock.patch("core.win_input.mouse_down") as mdown_mock,
+            mock.patch(
+                "core.win_input.key_down",
+                side_effect=lambda key_name=None, **_kw: key_events.append(("key_down", key_name)) or True,
+            ),
+            mock.patch(
+                "core.win_input.key_up",
+                side_effect=lambda key_name=None, **_kw: key_events.append(("key_up", key_name)) or True,
+            ),
+        ):
+            self.assertTrue(
+                player_key.start(
+                    steps=key_steps,
+                    loops=1,
+                    randomize_timing=False,
+                    require_roblox=False,
+                    smooth_mouse=True,
+                )
+            )
+            if player_key._thread is not None:
+                player_key._thread.join(timeout=3.0)
+
+        move_mock.assert_not_called()
+        bezier_mock2.assert_not_called()
+        mdown_mock.assert_not_called()
+        self.assertEqual(key_events, [("key_down", "e"), ("key_up", "e")])
+        self.assertEqual(format_step_params(key_steps[0]), "Image 32×24 (≥85%, 2s, Fast) -> [E]")
+
+        # 3. Backward compatibility for legacy click_image steps without new fields
+        legacy_step = {
+            "type": "click_image",
+            "template_b64": b64,
+            "template_size": [32, 24],
+            "threshold": 0.85,
+            "timeout_sec": 1.0,
+            "delay": 0.0,
+        }
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            pm = ProfileManager(Path(tmp_dir) / "profiles")
+            pm.save_profile("legacy_img", [legacy_step], {"loops": 1})
+            loaded = pm.load_profile("legacy_img")
+            self.assertEqual(loaded["steps"], [legacy_step])
+
+            pm.save_profile("new_img", key_steps, {"loops": 1})
+            loaded_new = pm.load_profile("new_img")
+            self.assertEqual(loaded_new["steps"], key_steps)
+
+        legacy_events: list[tuple[str, object]] = []
+        legacy_polls: list[float] = []
+        player_legacy = MacroPlayer()
+        orig_legacy_wait = player_legacy._wait_for_template
+
+        def spy_legacy_wait(*args: object, **kwargs: object) -> tuple[tuple[int, int, float] | None, bool]:
+            legacy_polls.append(float(kwargs.get("poll_interval", 0.0)))
+            return orig_legacy_wait(*args, **kwargs)  # type: ignore[arg-type]
+
+        with (
+            mock.patch.object(player_legacy, "_wait_for_template", side_effect=spy_legacy_wait),
+            mock.patch("core.vision.capture_region_rgb", return_value=(matched_frame, (0, 0, 200, 160))),
+            mock.patch("core.win_input.get_cursor_pos", return_value=(0, 0)),
+            mock.patch(
+                "core.win_input.move_mouse_bezier",
+                side_effect=lambda x, y, _dur, **_kw: legacy_events.append(("bezier", (x, y))) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_down",
+                side_effect=lambda btn="left": legacy_events.append(("down", btn)) or True,
+            ),
+            mock.patch(
+                "core.win_input.mouse_up",
+                side_effect=lambda btn="left": legacy_events.append(("up", btn)) or True,
+            ),
+        ):
+            self.assertTrue(
+                player_legacy.start(
+                    steps=[legacy_step],
+                    loops=1,
+                    randomize_timing=False,
+                    require_roblox=False,
+                )
+            )
+            if player_legacy._thread is not None:
+                player_legacy._thread.join(timeout=3.0)
+
+        self.assertEqual(legacy_polls, [0.18])
+        self.assertEqual(legacy_events, [("bezier", (96, 62)), ("down", "left"), ("up", "left")])
+        self.assertEqual(format_step_params(legacy_step), "Image 32×24 (≥85%, 1s)")
+
+        # 4. ManualStepOverlay roundtrip for fast_mode & Press Key
+        _app = QApplication.instance() or QApplication([])
+        host = QWidget()
+        host.resize(412, 576)
+        overlay = ManualStepOverlay(host)
+        submitted: list[list[dict[str, object]]] = []
+        overlay.open_image_dialog(lambda st: submitted.append(st), kind="click_image", start_snipper=False)
+        sample_crop = QImage(32, 24, QImage.Format.Format_RGB888)
+        sample_crop.fill(0x10B981)
+        overlay._on_region_captured(sample_crop)
+        overlay._img_action_combo.setCurrentIndex(overlay._img_action_combo.findData("key"))
+        overlay._img_key_badge.set_hotkey("r")
+        overlay._img_fast_switch.setChecked(True)
+        overlay._accept()
+
+        self.assertEqual(len(submitted), 1)
+        created = submitted[0][0]
+        self.assertTrue(created["fast_mode"])
+        self.assertEqual(created["action_type"], "key")
+        self.assertEqual(created["key_name"], "r")
+        self.assertEqual(format_step_params(created), "Image 32×24 (≥85%, 10s, Fast) -> [R]")
+
+        submitted.clear()
+        overlay.open_edit_dialog(created, lambda st: submitted.append(st))
+        self.assertTrue(overlay._img_fast_switch.isChecked())
+        self.assertEqual(overlay._img_action_combo.currentData(), "key")
+        self.assertEqual(overlay._img_key_badge.hotkey(), "r")
+        overlay._img_action_combo.setCurrentIndex(overlay._img_action_combo.findData("click"))
+        overlay._img_fast_switch.setChecked(False)
+        overlay._accept()
+        self.assertFalse(submitted[0][0]["fast_mode"])
+        self.assertEqual(submitted[0][0]["action_type"], "click")
+        overlay.close_overlay()
+        host.close()
+
     def test_version_comparison_and_github_release_parsing(self) -> None:
         import json
         from core.updater import (

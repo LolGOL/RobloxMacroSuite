@@ -1761,6 +1761,45 @@ class ManualStepOverlay(QFrame):
         img_tout_row.addWidget(self._img_timeout_spin, 1)
         img_lay.addLayout(img_tout_row)
 
+        self._click_img_opts = QWidget(self._image_box)
+        click_img_lay = QVBoxLayout(self._click_img_opts)
+        click_img_lay.setContentsMargins(0, 0, 0, 0)
+        click_img_lay.setSpacing(6)
+
+        img_act_row = QHBoxLayout()
+        img_act_row.setSpacing(6)
+        self._img_action_lbl = QLabel(tr("step_dlg.img_action_lbl"), self._click_img_opts)
+        self._img_action_lbl.setObjectName("mutedLabel")
+        img_act_row.addWidget(self._img_action_lbl)
+
+        self._img_action_combo = QComboBox(self._click_img_opts)
+        self._img_action_combo.addItem(tr("step_dlg.img_action_click"), "click")
+        self._img_action_combo.addItem(tr("step_dlg.img_action_key"), "key")
+        self._img_action_combo.currentIndexChanged.connect(self._on_img_action_changed)
+        img_act_row.addWidget(self._img_action_combo, 1)
+
+        self._img_key_badge = HotkeyBadgeButton("e", self._click_img_opts, single_key=True)
+        self._img_key_badge.setFixedWidth(74)
+        self._img_key_badge.setToolTip(tr("step_dlg.img_key_tip"))
+        self._img_key_badge.setVisible(False)
+        img_act_row.addWidget(self._img_key_badge)
+        click_img_lay.addLayout(img_act_row)
+
+        img_fast_row = QHBoxLayout()
+        img_fast_row.setSpacing(6)
+        self._img_fast_switch = AnimatedToggleSwitch(self._click_img_opts, checked=False, width=30, height=17)
+        self._img_fast_switch.setToolTip(tr("step_dlg.img_fast_tip"))
+        img_fast_row.addWidget(self._img_fast_switch)
+
+        self._img_fast_lbl = QLabel(tr("step_dlg.img_fast_lbl"), self._click_img_opts)
+        self._img_fast_lbl.setObjectName("mutedLabel")
+        self._img_fast_lbl.setToolTip(tr("step_dlg.img_fast_tip"))
+        img_fast_row.addWidget(self._img_fast_lbl)
+        img_fast_row.addStretch(1)
+        click_img_lay.addLayout(img_fast_row)
+
+        img_lay.addWidget(self._click_img_opts)
+
         lay.addWidget(self._image_box)
 
         # Delay input
@@ -1807,6 +1846,7 @@ class ManualStepOverlay(QFrame):
             QSignalBlocker(self._px_ontimeout_combo),
             QSignalBlocker(self._px_timeout_spin),
             QSignalBlocker(self._img_timeout_spin),
+            QSignalBlocker(self._img_action_combo),
         ):
             self._type_combo.setItemText(0, tr("step_dlg.type_wait"))
             self._type_combo.setItemText(1, tr("step_dlg.type_key"))
@@ -1824,6 +1864,8 @@ class ManualStepOverlay(QFrame):
             self._px_ontimeout_combo.setItemText(0, tr("step_dlg.timeout_continue"))
             self._px_ontimeout_combo.setItemText(1, tr("step_dlg.timeout_stop"))
             self._img_timeout_spin.setSuffix(tr("afk.sec_suffix"))
+            self._img_action_combo.setItemText(0, tr("step_dlg.img_action_click"))
+            self._img_action_combo.setItemText(1, tr("step_dlg.img_action_key"))
         self._key_lbl.setText(tr("step_dlg.key_lbl"))
         self._key_badge.setToolTip(tr("step_dlg.key_tip"))
         self._pick_btn.setText(tr("step_dlg.pick_btn"))
@@ -1835,6 +1877,11 @@ class ManualStepOverlay(QFrame):
         self._img_thr_spin.setToolTip(tr("step_dlg.img_threshold_tip"))
         self._img_timeout_lbl.setText(tr("step_dlg.img_timeout_lbl"))
         self._img_timeout_spin.setToolTip(tr("step_dlg.img_timeout_tip"))
+        self._img_action_lbl.setText(tr("step_dlg.img_action_lbl"))
+        self._img_key_badge.setToolTip(tr("step_dlg.img_key_tip"))
+        self._img_fast_lbl.setText(tr("step_dlg.img_fast_lbl"))
+        self._img_fast_lbl.setToolTip(tr("step_dlg.img_fast_tip"))
+        self._img_fast_switch.setToolTip(tr("step_dlg.img_fast_tip"))
         if not self._img_template_b64:
             self._img_info_lbl.setText(tr("step_dlg.img_empty"))
         elif self._img_scaled_note:
@@ -1976,6 +2023,10 @@ class ManualStepOverlay(QFrame):
         self._click_row.setVisible(kind == "click")
         self._pixel_box.setVisible(kind == "wait_pixel")
         self._image_box.setVisible(kind in ("click_image", "wait_image"))
+        self._click_img_opts.setVisible(kind == "click_image")
+
+    def _on_img_action_changed(self) -> None:
+        self._img_key_badge.setVisible(self._img_action_combo.currentData() == "key")
 
     def _set_image_preview(self, image: QImage | None, *, scaled_note: str = "") -> None:
         from core import vision
@@ -2093,6 +2144,10 @@ class ManualStepOverlay(QFrame):
         self._set_image_preview(None)
         self._img_thr_spin.setValue(85)
         self._img_timeout_spin.setValue(10.0)
+        self._img_action_combo.setCurrentIndex(0)
+        self._img_key_badge.set_hotkey("e")
+        self._img_fast_switch.setChecked(False)
+        self._on_img_action_changed()
         self._populate_coord_widgets(
             {"coord_mode": COORD_MODE_SCREEN_ABS, "x": 0, "y": 0},
             self._click_mode_combo,
@@ -2200,6 +2255,17 @@ class ManualStepOverlay(QFrame):
             self._type_combo.setCurrentIndex(max(0, idx))
             self._img_thr_spin.setValue(max(50, min(100, int(round(float(step.get("threshold", 0.85)) * 100.0)))))
             self._img_timeout_spin.setValue(max(0.5, min(300.0, float(step.get("timeout_sec", 10.0)))))
+            if stype == "click_image":
+                act = str(step.get("action_type") or "click").strip().lower()
+                act_idx = self._img_action_combo.findData(act if act in ("click", "key") else "click")
+                self._img_action_combo.setCurrentIndex(max(0, act_idx))
+                self._img_key_badge.set_hotkey(str(step.get("key_name") or "").strip().lower() or "e")
+                self._img_fast_switch.setChecked(bool(step.get("fast_mode", False)))
+            else:
+                self._img_action_combo.setCurrentIndex(0)
+                self._img_key_badge.set_hotkey("e")
+                self._img_fast_switch.setChecked(False)
+            self._on_img_action_changed()
             b64 = str(step.get("template_b64") or "")
             if b64:
                 try:
@@ -2238,16 +2304,20 @@ class ManualStepOverlay(QFrame):
                 self._img_info_lbl.setStyleSheet(f"color: {TOKENS.signal_record};")
                 self._img_info_lbl.setText(tr("step_dlg.img_need_capture"))
                 return
-            steps.append(
-                {
-                    "type": str(kind),
-                    "template_b64": self._img_template_b64,
-                    "template_size": list(self._img_template_size),
-                    "threshold": round(float(self._img_thr_spin.value()) / 100.0, 2),
-                    "timeout_sec": round(float(self._img_timeout_spin.value()), 2),
-                    "delay": delay,
-                }
-            )
+            step_data: dict[str, object] = {
+                "type": str(kind),
+                "template_b64": self._img_template_b64,
+                "template_size": list(self._img_template_size),
+                "threshold": round(float(self._img_thr_spin.value()) / 100.0, 2),
+                "timeout_sec": round(float(self._img_timeout_spin.value()), 2),
+                "delay": delay,
+            }
+            if kind == "click_image":
+                action_type = str(self._img_action_combo.currentData() or "click")
+                step_data["fast_mode"] = bool(self._img_fast_switch.isChecked())
+                step_data["action_type"] = action_type
+                step_data["key_name"] = (self._img_key_badge.hotkey().strip().lower() or "e") if action_type == "key" else ""
+            steps.append(step_data)
         elif kind == "wait":
             steps.append({"type": "wait", "delay": delay})
         elif kind == "key":

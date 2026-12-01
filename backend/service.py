@@ -189,7 +189,15 @@ def format_step_params(step: dict[str, Any]) -> str:
         h = int(raw_size[1]) if len(raw_size) >= 2 else 0
         thr_pct = int(round(float(step.get("threshold", 0.85)) * 100.0))
         tout = float(step.get("timeout_sec", 10.0))
-        return f"Image {w}×{h} (≥{thr_pct}%, {tout:g}s)"
+        details = f"≥{thr_pct}%, {tout:g}s"
+        if stype == "click_image" and bool(step.get("fast_mode", False)):
+            details += ", Fast"
+        text = f"Image {w}×{h} ({details})"
+        if stype == "click_image" and str(step.get("action_type") or "click").strip().lower() == "key":
+            key_name = str(step.get("key_name") or "").strip().upper()
+            if key_name:
+                text += f" -> [{key_name}]"
+        return text
     return str(step)
 
 
@@ -202,7 +210,15 @@ def format_step_tooltip(step: dict[str, Any]) -> str:
         h = int(raw_size[1]) if len(raw_size) >= 2 else 0
         thr_pct = int(round(float(step.get("threshold", 0.85)) * 100.0))
         tout = float(step.get("timeout_sec", 10.0))
-        return tr("step.image_tip", w=w, h=h, thr=thr_pct, timeout=tout)
+        tip = tr("step.image_tip", w=w, h=h, thr=thr_pct, timeout=tout)
+        if stype == "click_image":
+            if bool(step.get("fast_mode", False)):
+                tip += " · Fast"
+            if str(step.get("action_type") or "click").strip().lower() == "key":
+                key_name = str(step.get("key_name") or "").strip().upper()
+                if key_name:
+                    tip += f" · [{key_name}]"
+        return tip
     if stype not in ("mouse_move", "mouse_down", "mouse_up", "mouse_scroll", "wait_pixel"):
         return ""
     if roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL:

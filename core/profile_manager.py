@@ -51,6 +51,24 @@ class ProfileManager:
         return get_step_coord_mode(step)
 
     @staticmethod
+    def sanitize_step(step: dict[str, Any]) -> dict[str, Any]:
+        """Normalize optional step fields while preserving backward compatibility for legacy steps."""
+        clean = dict(step)
+        if clean.get("type") == "click_image":
+            if "fast_mode" in clean:
+                clean["fast_mode"] = bool(clean["fast_mode"])
+            if "action_type" in clean:
+                act = str(clean["action_type"] or "click").strip().lower()
+                clean["action_type"] = act if act in ("click", "key") else "click"
+            if "key_name" in clean:
+                clean["key_name"] = str(clean["key_name"] or "").strip().lower()
+        return clean
+
+    @classmethod
+    def _sanitize_steps(cls, steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+        return [cls.sanitize_step(s) if isinstance(s, dict) else s for s in (steps or [])]
+
+    @staticmethod
     def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = path.with_suffix(f"{path.suffix}.tmp")
@@ -76,7 +94,7 @@ class ProfileManager:
             "name": safe,
             "version": 1,
             "settings": self._sanitize_settings(settings),
-            "steps": list(steps),
+            "steps": self._sanitize_steps(list(steps)),
         }
         self._atomic_write_json(path, payload)
         return path
@@ -91,7 +109,7 @@ class ProfileManager:
                 "name": self.sanitize_name(name),
                 "version": 1,
                 "settings": {},
-                "steps": raw,
+                "steps": self._sanitize_steps(raw),
             }
         if not isinstance(raw, dict):
             raise ValueError("Некорректный формат файла профиля.")
@@ -99,7 +117,7 @@ class ProfileManager:
             "name": str(raw.get("name") or self.sanitize_name(name)),
             "version": int(raw.get("version", 1)),
             "settings": self._sanitize_settings(raw.get("settings")),
-            "steps": list(raw.get("steps") or []),
+            "steps": self._sanitize_steps(raw.get("steps")),
         }
 
     def rename_profile(self, old_name: str, new_name: str) -> Path:
