@@ -15,6 +15,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
 from core.paths import resource_path
+from core.version import APP_VERSION
 from core.win_input import enable_dpi_awareness
 from ui.app import RobloxMacroApp
 from ui.theme import build_qss, make_ui_font
@@ -48,6 +49,7 @@ def main() -> None:
     enable_dpi_awareness()
     app = QApplication(sys.argv)
     app.setApplicationName("Roblox Macro & Anti-AFK Suite")
+    app.setApplicationVersion(APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
     app.setFont(make_ui_font(9))
 

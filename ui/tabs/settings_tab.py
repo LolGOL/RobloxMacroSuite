@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -16,16 +17,24 @@ from PySide6.QtWidgets import (
 
 from backend.qt_bridge import BackendController
 from core.i18n import get_language, language_changed, tr
-from core.paths import get_app_dir
+from core.paths import get_app_dir, is_frozen
+from core.updater import (
+    UpdateCheckWorker,
+    UpdateDownloadWorker,
+    UpdateInfo,
+    apply_windows_update_and_restart,
+)
+from core.version import APP_VERSION, GITHUB_REPO
 from ui.theme import TOKENS, make_mono_font
 from ui.widgets import AnimatedToggleSwitch, HotkeyBadgeButton, PanelSection
 
 
 class SettingsTab(QWidget):
-    """Settings tab with global hotkey badges, tray/window behavior, and autostart."""
+    """Settings tab with global hotkey badges, tray/window behavior, autostart, and updater."""
 
     alwaysOnTopChanged = Signal(bool)
     hudOverlayChanged = Signal(bool)
+    restartRequested = Signal()
 
     def __init__(self, controller: BackendController, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -36,6 +45,13 @@ class SettingsTab(QWidget):
         self._hotkey_labels: dict[str, tuple[QLabel, str]] = {}
         self._toggle_rows: list[tuple[QLabel, AnimatedToggleSwitch, str, str]] = []
 
+        self._check_worker: UpdateCheckWorker | None = None
+        self._download_worker: UpdateDownloadWorker | None = None
+        self._update_state: str = "idle"
+        self._last_update_info: UpdateInfo | None = None
+        self._last_update_error: str = ""
+        self._download_pct: int = 0
+
         self._build_ui()
         self.controller.stateChanged.connect(self.sync_from_service)
         language_changed.connect(self.retranslate_ui)
@@ -44,14 +60,14 @@ class SettingsTab(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 2, 10, 4)
-        root.setSpacing(8)
+        root.setContentsMargins(10, 2, 10, 2)
+        root.setSpacing(6)
 
         # 1. Global hotkeys band
         hk_sec = PanelSection(self)
         hk_lay = QVBoxLayout(hk_sec)
-        hk_lay.setContentsMargins(10, 9, 10, 9)
-        hk_lay.setSpacing(7)
+        hk_lay.setContentsMargins(10, 6, 10, 6)
+        hk_lay.setSpacing(4)
 
         hk_hdr = QHBoxLayout()
         self._hk_title = QLabel(tr("set.hk_title"), hk_sec)
@@ -96,8 +112,8 @@ class SettingsTab(QWidget):
         # 2. Window & tray behavior band
         win_sec = PanelSection(self)
         win_lay = QVBoxLayout(win_sec)
-        win_lay.setContentsMargins(10, 9, 10, 9)
-        win_lay.setSpacing(8)
+        win_lay.setContentsMargins(10, 6, 10, 6)
+        win_lay.setSpacing(5)
 
         self._win_title = QLabel(tr("set.win_title"), win_sec)
         self._win_title.setObjectName("sectionTitle")
@@ -124,8 +140,8 @@ class SettingsTab(QWidget):
         # 3. System & integration band
         sys_sec = PanelSection(self, flush=True)
         sys_lay = QVBoxLayout(sys_sec)
-        sys_lay.setContentsMargins(10, 9, 10, 9)
-        sys_lay.setSpacing(8)
+        sys_lay.setContentsMargins(10, 6, 10, 6)
+        sys_lay.setSpacing(5)
 
         self._sys_title = QLabel(tr("set.sys_title"), sys_sec)
         self._sys_title.setObjectName("sectionTitle")
@@ -192,6 +208,61 @@ class SettingsTab(QWidget):
         sys_lay.addWidget(self.path_btn)
 
         root.addWidget(sys_sec)
+
+        # 4. About & updates band
+        about_sec = PanelSection(self)
+        about_lay = QVBoxLayout(about_sec)
+        about_lay.setContentsMargins(10, 6, 10, 6)
+        about_lay.setSpacing(5)
+
+        about_hdr = QHBoxLayout()
+        about_hdr.setSpacing(6)
+        self._about_title = QLabel(tr("set.about_title"), about_sec)
+        self._about_title.setObjectName("sectionTitle")
+        about_hdr.addWidget(self._about_title, 1)
+
+        self.version_badge = QLabel(f"v{APP_VERSION}", about_sec)
+        self.version_badge.setObjectName("valueBadge")
+        self.version_badge.setToolTip(tr("set.version_tip", repo=GITHUB_REPO))
+        about_hdr.addWidget(self.version_badge)
+        about_lay.addLayout(about_hdr)
+
+        upd_row = QHBoxLayout()
+        upd_row.setSpacing(6)
+        self.update_status_lbl = QLabel(tr("set.upd_idle"), about_sec)
+        self.update_status_lbl.setObjectName("mutedLabel")
+        self.update_status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        upd_row.addWidget(self.update_status_lbl, 1)
+
+        self.check_update_btn = QPushButton(tr("set.upd_check"), about_sec)
+        self.check_update_btn.setObjectName("presetBtn")
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.clicked.connect(self.check_for_updates)
+        upd_row.addWidget(self.check_update_btn)
+        about_lay.addLayout(upd_row)
+
+        self._install_row_widget = QWidget(about_sec)
+        install_row = QHBoxLayout(self._install_row_widget)
+        install_row.setContentsMargins(0, 0, 0, 0)
+        install_row.setSpacing(8)
+
+        self.install_update_btn = QPushButton(tr("set.upd_install"), self._install_row_widget)
+        self.install_update_btn.setObjectName("playBtn")
+        self.install_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.install_update_btn.clicked.connect(self.download_and_install_update)
+        install_row.addWidget(self.install_update_btn)
+
+        self.update_progress_bar = QProgressBar(self._install_row_widget)
+        self.update_progress_bar.setRange(0, 100)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.setTextVisible(False)
+        self.update_progress_bar.setFixedHeight(6)
+        install_row.addWidget(self.update_progress_bar, 1)
+
+        self._install_row_widget.hide()
+        about_lay.addWidget(self._install_row_widget)
+
+        root.addWidget(about_sec)
         root.addStretch(1)
 
     def _add_toggle_row(
@@ -244,6 +315,11 @@ class SettingsTab(QWidget):
         self.btn_lang_en.setToolTip(tr("set.language_tip"))
         self.path_btn.setText(tr("set.data_btn", path=self._app_dir_str))
         self.path_btn.setToolTip(tr("set.data_tip", path=self._app_dir_str))
+        self._about_title.setText(tr("set.about_title"))
+        self.version_badge.setToolTip(tr("set.version_tip", repo=GITHUB_REPO))
+        self.check_update_btn.setText(tr("set.upd_check"))
+        self.install_update_btn.setText(tr("set.upd_install"))
+        self._refresh_update_status_text()
         lang = get_language()
         with QSignalBlocker(self.btn_lang_ru), QSignalBlocker(self.btn_lang_en):
             self.btn_lang_ru.setChecked(lang == "ru")
@@ -320,3 +396,153 @@ class SettingsTab(QWidget):
             return
         ok, msg = self.service.update_app_setting("autostart", checked)
         self.controller.toastRequested.emit(msg, "success" if ok else "error")
+
+    def _refresh_update_status_text(self) -> None:
+        state = self._update_state
+        info = self._last_update_info
+        if state == "checking":
+            text = tr("set.upd_checking")
+            color = TOKENS.ink_secondary
+        elif state == "latest":
+            text = tr("set.upd_latest", version=APP_VERSION)
+            color = TOKENS.signal_active
+        elif state == "available" and info is not None:
+            text = tr("set.upd_available", version=info.tag_name)
+            color = TOKENS.signal_active
+        elif state == "downloading":
+            text = tr("set.upd_downloading", pct=self._download_pct)
+            color = TOKENS.ink_primary
+        elif state == "restarting":
+            text = tr("set.upd_restarting")
+            color = TOKENS.signal_active
+        elif state == "exe_only":
+            text = tr("set.upd_exe_only")
+            color = TOKENS.ink_secondary
+        elif state == "error":
+            text = tr("set.upd_error", err=self._last_update_error)
+            color = TOKENS.danger_text
+        else:
+            text = tr("set.upd_idle")
+            color = TOKENS.ink_secondary
+
+        self.update_status_lbl.setText(text)
+        self.update_status_lbl.setStyleSheet(f"color: {color};")
+        tip = info.changelog if (info is not None and info.changelog) else text
+        self.update_status_lbl.setToolTip(tip)
+
+    def check_for_updates(self) -> None:
+        if self._check_worker is not None and self._check_worker.isRunning():
+            return
+        if self._download_worker is not None and self._download_worker.isRunning():
+            return
+
+        self._update_state = "checking"
+        self._last_update_error = ""
+        self.check_update_btn.setEnabled(False)
+        self._install_row_widget.hide()
+        self._refresh_update_status_text()
+
+        worker = UpdateCheckWorker(parent=self)
+        worker.update_available.connect(self._on_update_available)
+        worker.up_to_date.connect(self._on_up_to_date)
+        worker.check_failed.connect(self._on_check_failed)
+        worker.finished.connect(self._on_check_worker_finished)
+        self._check_worker = worker
+        worker.start()
+
+    def _on_update_available(self, info: UpdateInfo) -> None:
+        self._last_update_info = info
+        self._update_state = "available"
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.hide()
+        self.install_update_btn.setEnabled(True)
+        self.install_update_btn.setToolTip(info.changelog or info.tag_name)
+        self._install_row_widget.show()
+        self._refresh_update_status_text()
+
+    def _on_up_to_date(self, _latest_tag: str) -> None:
+        self._last_update_info = None
+        self._update_state = "latest"
+        self._install_row_widget.hide()
+        self._refresh_update_status_text()
+
+    def _on_check_failed(self, err: str) -> None:
+        self._last_update_error = err
+        self._update_state = "error"
+        self._install_row_widget.hide()
+        self._refresh_update_status_text()
+
+    def _on_check_worker_finished(self) -> None:
+        self.check_update_btn.setEnabled(True)
+        if self._check_worker is not None:
+            self._check_worker.deleteLater()
+            self._check_worker = None
+
+    def download_and_install_update(self) -> None:
+        info = self._last_update_info
+        if info is None or not info.download_url:
+            return
+        if self._download_worker is not None and self._download_worker.isRunning():
+            return
+        if not is_frozen():
+            self._update_state = "exe_only"
+            self._refresh_update_status_text()
+            self.controller.toastRequested.emit(tr("set.upd_exe_only"), "info")
+            return
+
+        self._download_pct = 0
+        self._update_state = "downloading"
+        self.check_update_btn.setEnabled(False)
+        self.install_update_btn.setEnabled(False)
+        self.update_progress_bar.setValue(0)
+        self.update_progress_bar.show()
+        self._install_row_widget.show()
+        self._refresh_update_status_text()
+
+        worker = UpdateDownloadWorker(
+            download_url=info.download_url,
+            expected_size=info.asset_size,
+            parent=self,
+        )
+        worker.progress_changed.connect(self._on_download_progress)
+        worker.download_finished.connect(self._on_download_finished)
+        worker.download_failed.connect(self._on_download_failed)
+        worker.finished.connect(self._on_download_worker_finished)
+        self._download_worker = worker
+        worker.start()
+
+    def _on_download_progress(self, pct: int) -> None:
+        self._download_pct = max(0, min(100, int(pct)))
+        self.update_progress_bar.setValue(self._download_pct)
+        self._refresh_update_status_text()
+
+    def _on_download_finished(self, staged_path: str) -> None:
+        if apply_windows_update_and_restart(staged_path):
+            self._update_state = "restarting"
+            self._refresh_update_status_text()
+            self.controller.toastRequested.emit(tr("set.upd_restarting"), "success")
+            self.restartRequested.emit()
+        else:
+            self._update_state = "exe_only"
+            self._refresh_update_status_text()
+            self.controller.toastRequested.emit(tr("set.upd_exe_only"), "info")
+
+    def _on_download_failed(self, err: str) -> None:
+        self._last_update_error = err
+        self._update_state = "error"
+        self.install_update_btn.setEnabled(True)
+        self.update_progress_bar.hide()
+        self._refresh_update_status_text()
+        self.controller.toastRequested.emit(tr("set.upd_error", err=err), "error")
+
+    def _on_download_worker_finished(self) -> None:
+        self.check_update_btn.setEnabled(True)
+        if self._download_worker is not None:
+            self._download_worker.deleteLater()
+            self._download_worker = None
+
+    def shutdown_workers(self) -> None:
+        for worker in (self._check_worker, self._download_worker):
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
+                worker.wait(1500)

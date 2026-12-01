@@ -48,6 +48,8 @@ class SmokeTests(unittest.TestCase):
         import core.recorder
         import core.roblox_detector
         import core.roblox_uri
+        import core.updater
+        import core.version
         import core.vision
         import core.win_input
         import main
@@ -1876,6 +1878,274 @@ class SmokeTests(unittest.TestCase):
             self.assertTrue(player3.start(steps=long_wait, loops=1, randomize_timing=False, require_roblox=False))
             player3.stop(wait=True, timeout=1.5)
             self.assertFalse(player3.is_playing)
+
+    def test_version_comparison_and_github_release_parsing(self) -> None:
+        import json
+        from core.updater import (
+            REQUEST_TIMEOUT_SEC,
+            USER_AGENT,
+            UpdateCheckWorker,
+            UpdateInfo,
+            is_newer_version,
+            parse_github_release,
+        )
+        from core.version import APP_VERSION, GITHUB_REPO
+
+        self.assertEqual(APP_VERSION, "1.4.1")
+        self.assertEqual(GITHUB_REPO, "LolGOL/RobloxMacroSuite")
+
+        self.assertTrue(is_newer_version("v1.4.1", "1.4.0"))
+        self.assertTrue(is_newer_version("v2.0.0", "v1.9.9"))
+        self.assertFalse(is_newer_version("1.4.0", "v1.4.0"))
+        self.assertFalse(is_newer_version("v1.4.0", "1.4.0"))
+        self.assertFalse(is_newer_version("1.3.9", "1.4.0"))
+        self.assertFalse(is_newer_version("v1.4.1-beta", "1.4.1"))
+        self.assertTrue(is_newer_version("v1.4.1", "1.4.1-beta"))
+
+        sample_release = {
+            "tag_name": "v1.5.0",
+            "html_url": "https://github.com/LolGOL/RobloxMacroSuite/releases/tag/v1.5.0",
+            "body": "- Added auto-updater\n- Improved anti-AFK stability",
+            "assets": [
+                {
+                    "name": "checksums.txt",
+                    "browser_download_url": "https://example.com/checksums.txt",
+                    "size": 128,
+                },
+                {
+                    "name": "RobloxMacroSuite.exe",
+                    "browser_download_url": "https://github.com/LolGOL/RobloxMacroSuite/releases/download/v1.5.0/RobloxMacroSuite.exe",
+                    "size": 12_500_000,
+                },
+            ],
+        }
+        parsed = parse_github_release(sample_release)
+        self.assertEqual(parsed.tag_name, "v1.5.0")
+        self.assertEqual(parsed.version, "1.5.0")
+        self.assertIn("Added auto-updater", parsed.changelog)
+        self.assertEqual(
+            parsed.download_url,
+            "https://github.com/LolGOL/RobloxMacroSuite/releases/download/v1.5.0/RobloxMacroSuite.exe",
+        )
+        self.assertEqual(parsed.asset_size, 12_500_000)
+
+        fake_resp = mock.MagicMock()
+        fake_resp.__enter__.return_value = fake_resp
+        fake_resp.read.return_value = json.dumps(sample_release).encode("utf-8")
+
+        captured_req: list[object] = []
+        captured_timeout: list[float] = []
+
+        def fake_urlopen(req: object, timeout: float = 0) -> object:
+            captured_req.append(req)
+            captured_timeout.append(timeout)
+            return fake_resp
+
+        worker = UpdateCheckWorker(repo=GITHUB_REPO, current_version="1.4.0")
+        available: list[UpdateInfo] = []
+        up_to_date: list[str] = []
+        failed: list[str] = []
+        worker.update_available.connect(available.append)
+        worker.up_to_date.connect(up_to_date.append)
+        worker.check_failed.connect(failed.append)
+
+        with mock.patch("core.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+            worker.run()
+
+        self.assertEqual(failed, [])
+        self.assertEqual(up_to_date, [])
+        self.assertEqual(len(available), 1)
+        self.assertEqual(available[0].tag_name, "v1.5.0")
+        self.assertEqual(captured_timeout, [float(REQUEST_TIMEOUT_SEC)])
+        req_obj = captured_req[0]
+        self.assertEqual(req_obj.full_url, f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest")  # type: ignore[attr-defined]
+        self.assertEqual(req_obj.get_header("User-agent"), USER_AGENT)  # type: ignore[attr-defined]
+
+    def test_updater_download_size_guard_and_windows_batch_script(self) -> None:
+        import subprocess
+        from core.updater import (
+            MIN_UPDATE_SIZE_BYTES,
+            STAGED_EXE_FILENAME,
+            UpdateDownloadWorker,
+            apply_windows_update_and_restart,
+            build_update_batch_script,
+        )
+
+        # 1. Non-frozen source mode guard: must return False without spawning or modifying files
+        with (
+            mock.patch.object(sys, "frozen", False, create=True),
+            mock.patch("core.updater.subprocess.Popen") as popen_mock,
+        ):
+            self.assertFalse(apply_windows_update_and_restart(r"C:\Fake\RobloxMacroSuite.exe.new"))
+            popen_mock.assert_not_called()
+
+        # 2. Download worker validates > 5 MB and reports progress
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            small_payload = b"MZ" + b"\x00" * 1024
+            chunks_small = [small_payload, b""]
+            fake_resp_small = mock.MagicMock()
+            fake_resp_small.__enter__.return_value = fake_resp_small
+            fake_resp_small.headers = {"Content-Length": str(len(small_payload))}
+            fake_resp_small.read.side_effect = lambda _n=65536: chunks_small.pop(0) if chunks_small else b""
+
+            dl_small = UpdateDownloadWorker(
+                download_url="https://example.com/RobloxMacroSuite.exe",
+                target_dir=tmp_path,
+            )
+            dl_failed: list[str] = []
+            dl_small.download_failed.connect(dl_failed.append)
+            with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_resp_small):
+                dl_small.run()
+            self.assertEqual(len(dl_failed), 1)
+            self.assertFalse((tmp_path / STAGED_EXE_FILENAME).exists())
+
+            # Valid > 5 MB payload
+            big_size = MIN_UPDATE_SIZE_BYTES + 2048
+            half = big_size // 2
+            chunks_big = [b"A" * half, b"B" * (big_size - half), b""]
+            fake_resp_big = mock.MagicMock()
+            fake_resp_big.__enter__.return_value = fake_resp_big
+            fake_resp_big.headers = {"Content-Length": str(big_size)}
+            fake_resp_big.read.side_effect = lambda _n=65536: chunks_big.pop(0) if chunks_big else b""
+
+            dl_ok = UpdateDownloadWorker(
+                download_url="https://example.com/RobloxMacroSuite.exe",
+                target_dir=tmp_path,
+            )
+            progress_vals: list[int] = []
+            finished_paths: list[str] = []
+            ok_failed: list[str] = []
+            dl_ok.progress_changed.connect(progress_vals.append)
+            dl_ok.download_finished.connect(finished_paths.append)
+            dl_ok.download_failed.connect(ok_failed.append)
+            with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_resp_big):
+                dl_ok.run()
+
+            self.assertEqual(ok_failed, [])
+            self.assertEqual(len(finished_paths), 1)
+            staged = Path(finished_paths[0])
+            self.assertTrue(staged.is_file())
+            self.assertEqual(staged.name, STAGED_EXE_FILENAME)
+            self.assertEqual(progress_vals[0], 0)
+            self.assertEqual(progress_vals[-1], 100)
+
+            # 3. Frozen .bat generation & CREATE_NO_WINDOW spawn
+            script_preview = build_update_batch_script(
+                current_exe=r"C:\Apps\RobloxMacroSuite.exe",
+                staged_exe=staged,
+                pid=4242,
+            )
+            self.assertIn("PID 4242", script_preview)
+            self.assertIn("ping -n 3 127.0.0.1", script_preview)
+            self.assertIn('move /Y "', script_preview)
+            self.assertIn('start "" "C:\\Apps\\RobloxMacroSuite.exe"', script_preview)
+            self.assertIn('del "%~f0"', script_preview)
+
+            temp_dir = tmp_path / "temp_bat"
+            temp_dir.mkdir()
+            fake_exe = tmp_path / "RobloxMacroSuite.exe"
+            fake_exe.write_bytes(b"OLD")
+            with (
+                mock.patch.object(sys, "frozen", True, create=True),
+                mock.patch.object(sys, "executable", str(fake_exe)),
+                mock.patch.dict(os.environ, {"TEMP": str(temp_dir)}),
+                mock.patch("core.updater.subprocess.Popen") as popen_mock,
+            ):
+                applied = apply_windows_update_and_restart(str(staged))
+                self.assertTrue(applied)
+                popen_mock.assert_called_once()
+                popen_args, popen_kwargs = popen_mock.call_args
+                cmd_list = popen_args[0]
+                self.assertEqual(cmd_list[0], "cmd.exe")
+                self.assertEqual(cmd_list[1], "/c")
+                bat_file = Path(cmd_list[2])
+                self.assertTrue(bat_file.is_file())
+                self.assertEqual(bat_file.parent, temp_dir)
+                bat_content = bat_file.read_text(encoding="utf-8")
+                self.assertIn("move /Y", bat_content)
+                self.assertIn('del "%~f0"', bat_content)
+                self.assertEqual(
+                    popen_kwargs.get("creationflags"),
+                    getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                )
+
+    def test_settings_tab_updater_ui_and_source_notice(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtWidgets import QApplication, QWidget
+        from backend.qt_bridge import BackendController
+        from backend.service import MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.i18n import set_language, tr
+        from core.profile_manager import ProfileManager
+        from core.updater import UpdateInfo
+        from core.version import APP_VERSION
+        from main import load_stylesheet
+        from ui.app import RobloxMacroApp
+
+        app = QApplication.instance() or QApplication([])
+        qss = load_stylesheet()
+        if qss:
+            app.setStyleSheet(qss)
+
+        def _check_geometry(container: QWidget, label: str) -> None:
+            children = [
+                c
+                for c in container.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                if c.isVisible() and c.width() > 0 and c.height() > 0
+            ]
+            c_rect = QRect(0, 0, container.width(), container.height())
+            for idx, a in enumerate(children):
+                self.assertTrue(c_rect.contains(a.geometry()), f"{label}: {a.geometry()} outside {c_rect}")
+                for b in children[idx + 1 :]:
+                    self.assertFalse(a.geometry().intersects(b.geometry()), f"{label}: overlap")
+                _check_geometry(a, f"{label}/{type(a).__name__}")
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            cm.save_app({"language": "ru"})
+            svc = MacroSuiteService(config_manager=cm, profile_manager=ProfileManager(tmp_path / "profiles"))
+            ctrl = BackendController(service=svc)
+            with (
+                mock.patch.object(svc, "start_hotkeys"),
+                mock.patch.object(ctrl._monitor, "start"),
+            ):
+                win = RobloxMacroApp(controller=ctrl)
+                win.show()
+                win.carousel.switch_to(3, animate=False)
+                app.processEvents()
+
+                st = win.settings_tab
+                self.assertEqual(st.version_badge.text(), f"v{APP_VERSION}")
+                self.assertIn(APP_VERSION, win.windowTitle())
+
+                info = UpdateInfo(
+                    tag_name="v1.5.0",
+                    version="1.5.0",
+                    changelog="- New release",
+                    download_url="https://example.com/RobloxMacroSuite.exe",
+                    asset_size=10_000_000,
+                )
+                st._on_update_available(info)
+                st.update_progress_bar.show()
+                app.processEvents()
+                self.assertTrue(st._install_row_widget.isVisible())
+                _check_geometry(st, "settings_tab_update_ru")
+
+                set_language("en")
+                app.processEvents()
+                _check_geometry(st, "settings_tab_update_en")
+
+                toasts: list[tuple[str, str]] = []
+                ctrl.toastRequested.connect(lambda m, k: toasts.append((m, k)))
+                with mock.patch.object(sys, "frozen", False, create=True):
+                    st.download_and_install_update()
+                self.assertTrue(any(m == tr("set.upd_exe_only") for m, _k in toasts))
+
+                win.quit_application()
+                app.processEvents()
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from backend.qt_bridge import BackendController
 from core.i18n import language_changed, tr
 from core.paths import resource_path
 from core.player import UIPI_BLOCKED_MESSAGE
+from core.version import APP_VERSION
 from ui.tabs.afk_tab import AntiAfkTab
 from ui.tabs.macro_tab import MacroTab
 from ui.tabs.settings_tab import SettingsTab
@@ -55,7 +56,7 @@ class RobloxMacroApp(QMainWindow):
         self._update_status_indicators()
 
     def _setup_window_flags(self) -> None:
-        self.setWindowTitle("Roblox Macro & Anti-AFK Suite")
+        self.setWindowTitle(f"{tr('app.title')} v{APP_VERSION}")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFixedSize(412, 576)
@@ -130,7 +131,7 @@ class RobloxMacroApp(QMainWindow):
         tray_icon = QIcon(str(icon_file)) if icon_file.is_file() else self.windowIcon()
 
         self.tray_icon = QSystemTrayIcon(tray_icon, self)
-        self.tray_icon.setToolTip("Roblox Macro & Anti-AFK Suite")
+        self.tray_icon.setToolTip(f"{tr('app.title')} v{APP_VERSION}")
 
         menu = QMenu()
         menu.setStyleSheet(
@@ -195,6 +196,7 @@ class RobloxMacroApp(QMainWindow):
         self.titlebar.closeRequested.connect(self.close)
         self.settings_tab.alwaysOnTopChanged.connect(self._apply_always_on_top)
         self.settings_tab.hudOverlayChanged.connect(self._apply_hud_overlay)
+        self.settings_tab.restartRequested.connect(self.quit_application)
         self.hud_overlay.toggleAfkRequested.connect(self.controller.toggle_anti_afk)
         self.hud_overlay.stopRequested.connect(self.controller.stop_all)
 
@@ -209,7 +211,7 @@ class RobloxMacroApp(QMainWindow):
         language_changed.connect(self.retranslate_ui)
 
     def retranslate_ui(self, _lang: str | None = None) -> None:
-        self.setWindowTitle(tr("app.title"))
+        self.setWindowTitle(f"{tr('app.title')} v{APP_VERSION}")
         self.nav_bar.set_labels([tr("nav.afk"), tr("nav.macro"), tr("nav.utilities"), tr("nav.settings")])
         self._act_show.setText(tr("tray.show"))
         self._act_play.setText(tr("tray.play"))
@@ -357,6 +359,7 @@ class RobloxMacroApp(QMainWindow):
             self.hide_to_tray()
             return
 
+        self.settings_tab.shutdown_workers()
         self.controller.shutdown()
         if hasattr(self, "hud_overlay"):
             self.hud_overlay.hide()

@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QWidget
 
 from core.i18n import language_changed, tr
 from core.paths import resource_path
+from core.version import APP_VERSION
 from ui.theme import TOKENS, make_mono_font, refresh_style
 from ui.widgets import PulseStatusIndicator, create_vector_icon
 
@@ -118,6 +119,7 @@ class CustomTitleBar(QFrame):
 
     def retranslate_ui(self, _lang: str | None = None) -> None:
         self._title_lbl.setText(tr("titlebar.app_name"))
+        self._title_lbl.setToolTip(f"{tr('app.title')} v{APP_VERSION}")
         self.pin_btn.setToolTip(tr("titlebar.pin_tip"))
         self.tray_btn.setToolTip(tr("titlebar.tray_tip"))
         self.close_btn.setToolTip(tr("titlebar.close_tip"))
