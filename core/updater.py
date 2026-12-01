@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 from typing import Any
 import urllib.error
 from urllib.parse import urlparse
@@ -17,11 +19,15 @@ import urllib.request
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+from core.i18n import tr
 from core.version import APP_VERSION, GITHUB_REPO
+
+logger = logging.getLogger(__name__)
 
 TARGET_ASSET_NAME = "RobloxMacroSuite.exe"
 STAGED_EXE_FILENAME = "RobloxMacroSuite.exe.new"
 MIN_UPDATE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+MAX_UPDATE_SIZE_BYTES = 250 * 1024 * 1024  # 250 MB
 REQUEST_TIMEOUT_SEC = 8
 USER_AGENT = "RobloxMacroSuite"
 
@@ -173,6 +179,18 @@ class UpdateCheckWorker(QThread):
         self.current_version = current_version
         self.asset_name = asset_name
         self.timeout = float(timeout)
+        self._lock = threading.Lock()
+        self._active_response: Any = None
+
+    def cancel(self) -> None:
+        self.requestInterruption()
+        with self._lock:
+            resp = self._active_response
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception as exc:
+                logger.debug("Error closing update check response on cancel: %s", exc)
 
     def fetch_latest_release(self) -> UpdateInfo:
         """Fetch and parse latest GitHub release metadata synchronously."""
@@ -186,7 +204,13 @@ class UpdateCheckWorker(QThread):
             method="GET",
         )
         with urllib.request.urlopen(request, timeout=self.timeout) as response:
-            raw = response.read().decode("utf-8")
+            with self._lock:
+                self._active_response = response
+            try:
+                raw = response.read().decode("utf-8")
+            finally:
+                with self._lock:
+                    self._active_response = None
         payload = json.loads(raw)
         return parse_github_release(payload, asset_name=self.asset_name)
 
@@ -194,9 +218,28 @@ class UpdateCheckWorker(QThread):
         try:
             info = self.fetch_latest_release()
         except urllib.error.HTTPError as exc:
-            self.check_failed.emit(f"HTTP {exc.code}: {exc.reason}")
+            try:
+                headers = exc.headers
+                remaining = headers.get("X-RateLimit-Remaining") if headers else None
+                reason = str(exc.reason or "")
+                is_rate_limit = exc.code == 429 or (
+                    exc.code == 403 and (remaining == "0" or "rate limit" in reason.lower())
+                )
+            finally:
+                try:
+                    exc.close()
+                except Exception as close_exc:
+                    logger.debug("Error closing HTTPError: %s", close_exc)
+            if self.isInterruptionRequested():
+                return
+            if is_rate_limit:
+                self.check_failed.emit(f"HTTP {exc.code}: {tr('set.upd_rate_limit')}")
+            else:
+                self.check_failed.emit(f"HTTP {exc.code}: {reason}")
             return
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError) as exc:
+            if self.isInterruptionRequested():
+                return
             self.check_failed.emit(str(exc) or type(exc).__name__)
             return
 
@@ -205,7 +248,7 @@ class UpdateCheckWorker(QThread):
 
         if is_newer_version(info.tag_name, self.current_version):
             if not info.download_url:
-                self.check_failed.emit(f"Asset '{self.asset_name}' not found in release {info.tag_name}")
+                self.check_failed.emit(tr("set.upd_no_asset", asset=self.asset_name, tag=info.tag_name))
                 return
             self.update_available.emit(info)
         else:
@@ -226,19 +269,48 @@ class UpdateDownloadWorker(QThread):
         target_dir: str | Path | None = None,
         timeout: float = 30.0,
         min_size_bytes: int = MIN_UPDATE_SIZE_BYTES,
+        max_size_bytes: int = MAX_UPDATE_SIZE_BYTES,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self.download_url = str(download_url or "").strip()
         self.expected_size = max(0, int(expected_size or 0))
+        self._explicit_target_dir = target_dir is not None
         self.target_dir = Path(target_dir) if target_dir is not None else Path(sys.executable).resolve().parent
         self.timeout = float(timeout)
         self.min_size_bytes = int(min_size_bytes)
+        self.max_size_bytes = int(max_size_bytes)
+        self._lock = threading.Lock()
+        self._active_response: Any = None
+
+    def cancel(self) -> None:
+        self.requestInterruption()
+        with self._lock:
+            resp = self._active_response
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception as exc:
+                logger.debug("Error closing update download response on cancel: %s", exc)
+
+    def _resolve_staged_path(self) -> Path:
+        try:
+            self.target_dir.mkdir(parents=True, exist_ok=True)
+            candidate = self.target_dir / STAGED_EXE_FILENAME
+            with candidate.open("wb"):
+                pass
+            return candidate
+        except PermissionError:
+            if self._explicit_target_dir:
+                raise
+            fallback_dir = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "RobloxMacroSuite"
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            return fallback_dir / STAGED_EXE_FILENAME
 
     def run(self) -> None:
         parsed = urlparse(self.download_url)
         if parsed.scheme not in ("https", "http") or not parsed.netloc:
-            self.download_failed.emit("Invalid update download URL")
+            self.download_failed.emit(tr("set.upd_invalid_url"))
             return
 
         staged_path = self.target_dir / STAGED_EXE_FILENAME
@@ -250,29 +322,52 @@ class UpdateDownloadWorker(QThread):
 
         self.progress_changed.emit(0)
         try:
-            self.target_dir.mkdir(parents=True, exist_ok=True)
+            staged_path = self._resolve_staged_path()
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                header_len = response.headers.get("Content-Length") if response.headers else None
-                total_size = int(header_len) if header_len and header_len.isdigit() else self.expected_size
-                downloaded = 0
-                last_pct = 0
+                with self._lock:
+                    self._active_response = response
+                try:
+                    header_len = response.headers.get("Content-Length") if response.headers else None
+                    content_length = int(header_len) if header_len and header_len.isdigit() else 0
+                    if content_length > self.max_size_bytes:
+                        raise ValueError(tr("set.upd_too_large"))
+                    total_size = content_length or self.expected_size
+                    downloaded = 0
+                    last_pct = 0
+                    head_sample = b""
 
-                with staged_path.open("wb") as fh:
-                    while True:
-                        if self.isInterruptionRequested():
-                            raise InterruptedError("Download cancelled")
-                        chunk = response.read(65536)
-                        if not chunk:
-                            break
-                        fh.write(chunk)
-                        downloaded += len(chunk)
-                        if total_size > 0:
-                            pct = min(100, int((downloaded * 100) / total_size))
-                            if pct != last_pct:
-                                last_pct = pct
-                                self.progress_changed.emit(pct)
+                    with staged_path.open("wb") as fh:
+                        while True:
+                            if self.isInterruptionRequested():
+                                raise InterruptedError("Download cancelled")
+                            chunk = response.read(65536)
+                            if not chunk:
+                                break
+                            if len(head_sample) < 64:
+                                head_sample += chunk[: 64 - len(head_sample)]
+                            downloaded += len(chunk)
+                            if downloaded > self.max_size_bytes:
+                                raise ValueError(tr("set.upd_too_large"))
+                            fh.write(chunk)
+                            if total_size > 0:
+                                pct = min(100, int((downloaded * 100) / total_size))
+                                if pct != last_pct:
+                                    last_pct = pct
+                                    self.progress_changed.emit(pct)
+                finally:
+                    with self._lock:
+                        self._active_response = None
+
+            if head_sample.lstrip().lower().startswith((b"<!doctype", b"<html", b"{")):
+                staged_path.unlink(missing_ok=True)
+                self.download_failed.emit(tr("set.upd_bad_payload"))
+                return
 
             actual_size = staged_path.stat().st_size if staged_path.is_file() else 0
+            if content_length > 0 and actual_size != content_length:
+                staged_path.unlink(missing_ok=True)
+                self.download_failed.emit(tr("set.upd_truncated", actual=actual_size, expected=content_length))
+                return
             if actual_size <= self.min_size_bytes:
                 staged_path.unlink(missing_ok=True)
                 self.download_failed.emit(
@@ -284,10 +379,23 @@ class UpdateDownloadWorker(QThread):
             self.download_finished.emit(str(staged_path))
         except InterruptedError as exc:
             staged_path.unlink(missing_ok=True)
-            self.download_failed.emit(str(exc))
+            if not self.isInterruptionRequested():
+                self.download_failed.emit(str(exc))
         except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             staged_path.unlink(missing_ok=True)
-            self.download_failed.emit(str(exc) or type(exc).__name__)
+            if not self.isInterruptionRequested():
+                self.download_failed.emit(str(exc) or type(exc).__name__)
+
+
+def _escape_batch_path(path_value: str | Path) -> str:
+    """Sanitize and escape '%' -> '%%' for safe double-quoted use inside Windows .bat."""
+    return (
+        str(path_value)
+        .replace('"', "")
+        .replace("\r", "")
+        .replace("\n", "")
+        .replace("%", "%%")
+    )
 
 
 def build_update_batch_script(
@@ -296,20 +404,27 @@ def build_update_batch_script(
     pid: int,
 ) -> str:
     """Generate a self-deleting Windows batch script to swap executables and relaunch."""
-    current_str = str(current_exe).replace('"', "")
-    staged_str = str(staged_exe).replace('"', "")
+    current_path = Path(str(current_exe).replace('"', "").replace("\r", "").replace("\n", ""))
+    current_str = _escape_batch_path(current_path)
+    staged_str = _escape_batch_path(staged_exe)
+    work_dir_str = _escape_batch_path(current_path.parent)
     return (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
         "setlocal\r\n"
         f"rem Wait ~2 seconds for PID {int(pid)} to exit\r\n"
+        "set /a _tries=0\r\n"
+        ":_retry\r\n"
         "ping -n 3 127.0.0.1 >nul\r\n"
-        f'move /Y "{staged_str}" "{current_str}" >nul\r\n'
-        "if errorlevel 1 (\r\n"
-        "    ping -n 3 127.0.0.1 >nul\r\n"
-        f'    move /Y "{staged_str}" "{current_str}" >nul\r\n'
-        ")\r\n"
+        f'move /Y "{staged_str}" "{current_str}" >nul 2>&1\r\n'
+        "if not errorlevel 1 goto _launch\r\n"
+        "set /a _tries+=1\r\n"
+        "if %_tries% LSS 5 goto _retry\r\n"
+        "goto _cleanup\r\n"
+        ":_launch\r\n"
+        f'cd /d "{work_dir_str}"\r\n'
         f'start "" "{current_str}"\r\n'
+        ":_cleanup\r\n"
         '(goto) 2>nul & del "%~f0"\r\n'
     )
 
@@ -342,9 +457,18 @@ def apply_windows_update_and_restart(staged_exe_path: str) -> bool:
         raise
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    subprocess.Popen(
-        ["cmd.exe", "/c", str(bat_path)],
-        creationflags=creationflags,
-        close_fds=True,
-    )
+    bat_str = str(bat_path)
+    if any(ch in bat_str for ch in "&|^()"):
+        subprocess.Popen(
+            ["cmd.exe", "/c", bat_path.name],
+            cwd=str(bat_path.parent),
+            creationflags=creationflags,
+            close_fds=True,
+        )
+    else:
+        subprocess.Popen(
+            ["cmd.exe", "/c", bat_str],
+            creationflags=creationflags,
+            close_fds=True,
+        )
     return True

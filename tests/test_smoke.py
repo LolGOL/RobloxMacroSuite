@@ -2379,6 +2379,283 @@ class SmokeTests(unittest.TestCase):
                 win.quit_application()
                 app.processEvents()
 
+    def test_vision_template_larger_than_search_rect_and_invalid_bounds(self) -> None:
+        import numpy as np
+        from core import vision
+
+        tmpl = np.full((64, 80, 3), 128, dtype=np.uint8)
+        small_frame = np.zeros((32, 40, 3), dtype=np.uint8)
+        self.assertIsNone(vision.find_template_in_frame(small_frame, tmpl))
+
+        # Shrunk Roblox search_rect smaller than template must return None without capturing/crashing
+        with mock.patch("core.vision.capture_region_rgb") as cap_mock:
+            self.assertIsNone(vision.find_template_on_screen(tmpl, search_rect=(100, 100, 140, 130)))
+            self.assertIsNone(vision.find_template_on_screen(tmpl, search_rect=(100, 100, 100, 100)))
+            self.assertIsNone(vision.find_template_on_screen(tmpl, search_rect=(200, 200, 100, 100)))
+            cap_mock.assert_not_called()
+
+        # Single-channel (H, W, 1) frames/templates should normalize cleanly
+        gray_frame = np.zeros((40, 50, 1), dtype=np.uint8)
+        gray_tmpl = np.full((10, 12, 1), 200, dtype=np.uint8)
+        gray_frame[10:20, 15:27, 0] = 200
+        res = vision.find_template_in_frame(gray_frame, gray_tmpl, threshold=0.9)
+        self.assertIsNotNone(res)
+
+    def test_corrupted_template_b64_malformed_profile_and_legacy_settings_isolation(self) -> None:
+        import json
+        from backend.service import MacroSuiteService, format_step_params, format_step_tooltip
+        from core import vision
+        from core.config_manager import ConfigManager
+        from core.player import MacroPlayer
+        from core.profile_manager import ProfileManager
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            pm = ProfileManager(tmp_path / "profiles")
+            cm = ConfigManager(tmp_path / "config.json")
+
+            # 1. Corrupted JSON at startup must not crash load_initial_profile
+            (pm.profiles_dir / "broken.json").write_text("{not valid json", encoding="utf-8")
+            cm.save_app({"last_profile": "broken"})
+            svc = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            self.assertIsNone(svc.load_initial_profile())
+            self.assertEqual(svc.steps, [])
+
+            # 2. Corrupted / oversized template_b64 & malformed fields are sanitized without crashing
+            oversized_b64 = "A" * (vision.MAX_TEMPLATE_B64_CHARS + 64)
+            bad_profile = {
+                "name": "corrupt_steps",
+                "version": "bad_ver",
+                "settings": "not_a_dict",
+                "steps": [
+                    "not_a_dict_step",
+                    {
+                        "type": "click_image",
+                        "template_b64": "!!!not-base64!!!",
+                        "template_size": [32, 24],
+                        "threshold": "oops",
+                        "timeout_sec": None,
+                        "delay": None,
+                    },
+                    {
+                        "type": "wait_image",
+                        "template_b64": oversized_b64,
+                        "template_size": 123,
+                    },
+                    {
+                        "type": "wait_pixel",
+                        "x": 0,
+                        "y": 0,
+                        "rgb": [255],
+                        "tolerance": None,
+                        "timeout_sec": 0.05,
+                        "delay": "nan",
+                    },
+                ],
+            }
+            (pm.profiles_dir / "corrupt_steps.json").write_text(json.dumps(bad_profile), encoding="utf-8")
+            loaded = pm.load_profile("corrupt_steps")
+            self.assertEqual(loaded["version"], 1)
+            self.assertEqual(loaded["settings"], {})
+            self.assertEqual(len(loaded["steps"]), 3)
+            self.assertEqual(loaded["steps"][0]["template_b64"], "")
+            self.assertEqual(loaded["steps"][1]["template_b64"], "")
+            self.assertEqual(loaded["steps"][2]["rgb"], [255, 255, 255])
+            for st in loaded["steps"]:
+                self.assertIsInstance(format_step_params(st), str)
+                self.assertIsInstance(format_step_tooltip(st), str)
+
+            # Player skips corrupted image steps cleanly without crashing
+            player = MacroPlayer()
+            self.assertTrue(player.start(steps=loaded["steps"], loops=1, require_roblox=False))
+            if player._thread is not None:
+                player._thread.join(timeout=3.0)
+            self.assertFalse(player.is_playing)
+
+            # 3. Legacy v1.3.0 profile without full settings does not inherit previous profile settings
+            pm.save_profile("full_cfg", [{"type": "wait", "delay": 0.01}], {"loops": 7, "speed": 2.5, "smooth_mouse": True})
+            (pm.profiles_dir / "legacy_v130.json").write_text(
+                json.dumps({"name": "legacy_v130", "version": 1, "steps": [{"type": "wait", "delay": 0.01}]}),
+                encoding="utf-8",
+            )
+            svc.load_profile("full_cfg")
+            self.assertEqual(svc.macro_settings["loops"], 7)
+            self.assertEqual(svc.macro_settings["speed"], 2.5)
+            svc.load_profile("legacy_v130")
+            self.assertEqual(svc.macro_settings["loops"], 1)
+            self.assertEqual(svc.macro_settings["speed"], 1.0)
+            self.assertFalse(svc.macro_settings["smooth_mouse"])
+
+            # 4. List-root legacy JSON is accepted by import_profile
+            list_export = tmp_path / "legacy_list.json"
+            list_export.write_text(json.dumps([{"type": "wait", "delay": 0.05}]), encoding="utf-8")
+            imported_name = svc.import_profile(list_export, target_name="from_list")
+            self.assertEqual(imported_name, "from_list")
+            self.assertEqual(len(svc.steps), 1)
+
+    def test_updater_cyrillic_spaces_percent_paths_and_network_errors(self) -> None:
+        import io
+        import json
+        import subprocess
+        import urllib.error
+        from core.updater import (
+            MIN_UPDATE_SIZE_BYTES,
+            STAGED_EXE_FILENAME,
+            UpdateCheckWorker,
+            UpdateDownloadWorker,
+            build_update_batch_script,
+        )
+
+        # 1. Batch script escaping for spaces, Cyrillic, and '%' characters + real cmd.exe swap test
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+            base = Path(tmp_dir) / "Папка Пробелы 100% Тест"
+            base.mkdir(parents=True, exist_ok=True)
+            current_cmd = base / "RobloxMacroSuite.cmd"
+            staged_cmd = base / "RobloxMacroSuite.cmd.new"
+            current_cmd.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+            staged_cmd.write_text("@echo off\r\nrem NEW_VERSION\r\nexit /b 0\r\n", encoding="utf-8")
+
+            script = build_update_batch_script(current_cmd, staged_cmd, pid=999999)
+            self.assertIn("chcp 65001 >nul", script)
+            self.assertIn("100%%", script)
+
+            bat_dir = Path(tmp_dir) / "Арсений & Пробелы 100%"
+            bat_dir.mkdir(parents=True, exist_ok=True)
+            bat_path = bat_dir / "rms_update_test.bat"
+            bat_path.write_text(script, encoding="utf-8")
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = subprocess.run(
+                ["cmd.exe", "/c", bat_path.name],
+                cwd=str(bat_path.parent),
+                creationflags=creationflags,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertFalse(staged_cmd.exists())
+            self.assertIn("NEW_VERSION", current_cmd.read_text(encoding="utf-8"))
+
+        # 2. Truncated >5MB download rejected when Content-Length mismatches actual bytes
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            partial_size = MIN_UPDATE_SIZE_BYTES + 1024
+            expected_len = partial_size + 4096
+            chunks = [b"MZ" + b"\x00" * (partial_size - 2), b""]
+            fake_resp = mock.MagicMock()
+            fake_resp.__enter__.return_value = fake_resp
+            fake_resp.headers = {"Content-Length": str(expected_len)}
+            fake_resp.read.side_effect = lambda _n=65536: chunks.pop(0) if chunks else b""
+
+            dl = UpdateDownloadWorker(
+                download_url="https://example.com/RobloxMacroSuite.exe",
+                target_dir=tmp_path,
+            )
+            failed: list[str] = []
+            dl.download_failed.connect(failed.append)
+            with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_resp):
+                dl.run()
+            self.assertEqual(len(failed), 1)
+            self.assertFalse((tmp_path / STAGED_EXE_FILENAME).exists())
+
+        # 3. HTTP 403 rate limit, URLError (no internet), and missing .exe asset
+        checker = UpdateCheckWorker(current_version="1.4.1")
+        errors: list[str] = []
+        checker.check_failed.connect(errors.append)
+
+        rate_err = urllib.error.HTTPError(
+            url="https://api.github.com/repos/x/y/releases/latest",
+            code=403,
+            msg="Forbidden",
+            hdrs={"X-RateLimit-Remaining": "0"},  # type: ignore[arg-type]
+            fp=io.BytesIO(b"{}"),
+        )
+        with mock.patch("core.updater.urllib.request.urlopen", side_effect=rate_err):
+            checker.run()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("403", errors[0])
+
+        with mock.patch("core.updater.urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+            checker.run()
+        self.assertEqual(len(errors), 2)
+
+        no_exe_payload = json.dumps({"tag_name": "v9.9.9", "assets": [{"name": "notes.txt", "browser_download_url": "https://x/n.txt"}]}).encode("utf-8")
+        fake_api_resp = mock.MagicMock()
+        fake_api_resp.__enter__.return_value = fake_api_resp
+        fake_api_resp.read.return_value = no_exe_payload
+        with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_api_resp):
+            checker.run()
+        self.assertEqual(len(errors), 3)
+
+    def test_mixed_dpi_snipper_negative_coords_and_player_stop_immediate_release(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        from backend.reconnect_watchdog import ReconnectWatchdog
+        from core.i18n import set_language
+        from core.player import MacroPlayer
+        from ui.snipper import RegionSnipperOverlay, _build_screen_segments
+
+        _app = QApplication.instance() or QApplication([])
+
+        # 1. Mixed-DPI multi-monitor segment mapping with left secondary monitor (negative X)
+        class _FakeScreen:
+            def __init__(self, geom: QRect, dpr: float) -> None:
+                self._geom = geom
+                self._dpr = dpr
+
+            def geometry(self) -> QRect:
+                return self._geom
+
+            def devicePixelRatio(self) -> float:
+                return self._dpr
+
+        s_left = _FakeScreen(QRect(-1920, 0, 1920, 1080), 1.0)
+        s_main = _FakeScreen(QRect(0, 0, 1280, 720), 1.5)
+        vgeom = s_left.geometry().united(s_main.geometry())
+        phys_rect = QRect(-1920, 0, 3840, 1080)
+        mon_rects = [QRect(-1920, 0, 1920, 1080), QRect(0, 0, 1920, 1080)]
+        segs = _build_screen_segments([s_left, s_main], vgeom, phys_rect, mon_rects)
+        self.assertEqual(len(segs), 2)
+
+        snipper = RegionSnipperOverlay()
+        snipper._frozen_image = QImage(3840, 1080, QImage.Format.Format_RGB888)
+        snipper._virtual_rect = vgeom
+        snipper._phys_rect = phys_rect
+        snipper._screen_segments = segs
+        snipper.resize(vgeom.size())
+
+        # Selection on the 150% DPI primary monitor (starts at widget x=1920)
+        crop = snipper._widget_rect_to_image_rect(QRect(1920 + 100, 100, 40, 20))
+        # Physical image x starts at 1920; logical (100,100,40,20) * 1.5 = (150,150,60,30)
+        self.assertEqual((crop.x(), crop.y(), crop.width(), crop.height()), (1920 + 150, 150, 60, 30))
+        snipper.stop_snipping()
+        self.assertTrue(snipper._frozen_image.isNull())
+
+        # 2. MacroPlayer.stop(wait=False) releases held inputs immediately & scan-code keys
+        released_calls: list[tuple[object, object]] = []
+        player = MacroPlayer()
+        with player._input_lock:
+            player._held_keys["w"] = (0x11, False, None)
+            player._held_keys["__scan:30:0:0"] = (30, False, None)
+            player._held_buttons.add("left")
+        with (
+            mock.patch("core.win_input.key_up", side_effect=lambda key_name=None, scan_code=None, **_kw: released_calls.append((key_name, scan_code)) or True),
+            mock.patch("core.win_input.mouse_up", side_effect=lambda button="left", **_kw: released_calls.append(("btn", button)) or True),
+        ):
+            player.stop(wait=False)
+        self.assertIn(("w", 0x11), released_calls)
+        self.assertIn(("__scan:30:0:0", 30), released_calls)
+        self.assertIn(("btn", "left"), released_calls)
+
+        # 3. Watchdog summary tracks active language dynamically
+        wd = ReconnectWatchdog(get_config=lambda: {"enabled": False}, get_inactivity_elapsed=lambda: 0.0)
+        set_language("ru")
+        self.assertEqual(wd.status_summary, "Выключен")
+        set_language("en")
+        self.assertEqual(wd.status_summary, "Disabled")
+        set_language("ru")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

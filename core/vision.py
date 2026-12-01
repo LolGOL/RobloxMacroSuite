@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import struct
 from typing import Sequence
 
 import numpy as np
@@ -17,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 MIN_TEMPLATE_SIZE = 8
 MAX_TEMPLATE_SIZE = 300
+MAX_DECODED_TEMPLATE_DIM = 1024
+MAX_TEMPLATE_B64_CHARS = 1_500_000
 DEFAULT_MATCH_THRESHOLD = 0.85
 _CHUNK_ROWS = 48
 
@@ -30,11 +33,15 @@ def png_bytes_to_base64(png_bytes: bytes) -> str:
 
 def base64_to_png_bytes(b64_str: str) -> bytes:
     """Decode a base64 string (with optional data-URI prefix) into PNG bytes."""
-    raw = str(b64_str or "").strip()
+    if not isinstance(b64_str, str):
+        raise ValueError("Base64 image string must be a string")
+    raw = b64_str.strip()
     if not raw:
         raise ValueError("Base64 image string cannot be empty")
     if "," in raw and raw.lower().startswith("data:image/"):
         raw = raw.split(",", 1)[1].strip()
+    if len(raw) > MAX_TEMPLATE_B64_CHARS:
+        raise ValueError(f"Base64 image string exceeds limit ({len(raw)} > {MAX_TEMPLATE_B64_CHARS} chars)")
     try:
         data = base64.b64decode(raw, validate=True)
     except Exception as exc:
@@ -42,6 +49,24 @@ def base64_to_png_bytes(b64_str: str) -> bytes:
     if not data:
         raise ValueError("Decoded PNG bytes are empty")
     return data
+
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def validate_template_b64(b64_str: str) -> tuple[int, int]:
+    """Validate base64 PNG template string and return (width, height) without full decode."""
+    png_bytes = base64_to_png_bytes(b64_str)
+    if len(png_bytes) < 24 or not png_bytes.startswith(_PNG_SIGNATURE) or png_bytes[12:16] != b"IHDR":
+        raise ValueError("Invalid PNG template header")
+    width, height = struct.unpack(">II", png_bytes[16:24])
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid PNG template dimensions: {width}x{height}")
+    if width > MAX_DECODED_TEMPLATE_DIM or height > MAX_DECODED_TEMPLATE_DIM:
+        raise ValueError(
+            f"Template dimensions ({width}x{height}) exceed safety limit {MAX_DECODED_TEMPLATE_DIM}"
+        )
+    return int(width), int(height)
 
 
 def clamp_qimage_size(image: QImage, max_size: int = MAX_TEMPLATE_SIZE) -> tuple[QImage, bool]:
@@ -83,6 +108,10 @@ def png_bytes_to_qimage(png_bytes: bytes) -> QImage:
     image = QImage.fromData(png_bytes, "PNG")
     if image.isNull():
         raise ValueError("Failed to decode PNG bytes into QImage")
+    if image.width() > MAX_DECODED_TEMPLATE_DIM or image.height() > MAX_DECODED_TEMPLATE_DIM:
+        raise ValueError(
+            f"Decoded template dimensions ({image.width()}x{image.height()}) exceed safety limit {MAX_DECODED_TEMPLATE_DIM}"
+        )
     return image
 
 
@@ -154,10 +183,13 @@ def get_search_region(
     Uses explicit `search_rect` if provided, else Roblox client rect if available,
     else primary monitor bounds via mss.
     """
-    if search_rect is not None and len(search_rect) == 4:
+    if search_rect is not None:
+        if len(search_rect) != 4:
+            raise ValueError(f"Invalid search_rect length: {len(search_rect)}")
         left, top, right, bottom = (int(v) for v in search_rect)
-        if right > left and bottom > top:
-            return left, top, right, bottom
+        if right <= left or bottom <= top:
+            raise ValueError(f"Empty or inverted search_rect: {(left, top, right, bottom)}")
+        return left, top, right, bottom
 
     client_rect = roblox_detector.get_roblox_client_rect()
     if client_rect is not None:
@@ -197,6 +229,8 @@ def _normalize_rgb_float(arr: np.ndarray) -> np.ndarray:
     data = np.asarray(arr, dtype=np.float32)
     if data.ndim == 2:
         data = np.repeat(data[:, :, np.newaxis], 3, axis=2)
+    elif data.ndim == 3 and data.shape[2] == 1:
+        data = np.repeat(data, 3, axis=2)
     elif data.ndim == 3 and data.shape[2] == 4:
         data = data[:, :, :3]
     elif data.ndim != 3 or data.shape[2] != 3:
@@ -412,11 +446,28 @@ def find_template_on_screen(
 
     Returns `(center_x, center_y, confidence)` in physical screen pixels, or `None`.
     """
-    frame_rgb, (left, top, _right, _bottom) = capture_region_rgb(search_rect)
+    tmpl_f = _normalize_rgb_float(template_rgb)
+    th, tw, _ = tmpl_f.shape
+    if th <= 0 or tw <= 0:
+        return None
+
+    if search_rect is not None:
+        try:
+            left, top, right, bottom = get_search_region(search_rect)
+        except ValueError as exc:
+            logger.debug("Invalid search region for template match: %s", exc)
+            return None
+        if (bottom - top) < th or (right - left) < tw:
+            return None
+        target_rect: Sequence[int] | None = (left, top, right, bottom)
+    else:
+        target_rect = None
+
+    frame_rgb, (cap_left, cap_top, _right, _bottom) = capture_region_rgb(target_rect)
     return find_template_in_frame(
         frame_rgb,
-        template_rgb,
-        offset_x=left,
-        offset_y=top,
+        tmpl_f,
+        offset_x=cap_left,
+        offset_y=cap_top,
         threshold=threshold,
     )

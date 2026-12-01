@@ -8,6 +8,7 @@ import threading
 from typing import Callable
 
 from core import win_input
+from core.i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +73,7 @@ class AutoClickerWorker:
     ) -> bool:
         norm_target = target.strip().lower() or "left"
         if not self.is_valid_target(norm_target):
-            self._emit_status(f"Автокликер: неизвестная кнопка/клавиша «{target}».")
+            self._emit_status(tr("ac.unknown_target", target=target))
             return False
 
         mode = action_mode if action_mode in (ACTION_SPAM, ACTION_HOLD) else ACTION_SPAM
@@ -171,7 +172,9 @@ class AutoClickerWorker:
     ) -> None:
         label = target.upper()
         self._emit_status(
-            f"Автокликер ({label}): {'Зажатие' if mode == ACTION_HOLD else f'{low_ms}–{high_ms} мс'}"
+            tr("ac.active_hold", label=label)
+            if mode == ACTION_HOLD
+            else tr("ac.active_spam", label=label, low=low_ms, high=high_ms)
         )
         try:
             while not self._stop_event.is_set():
@@ -208,6 +211,6 @@ class AutoClickerWorker:
             with self._lock:
                 if self._thread is threading.current_thread():
                     self._thread = None
-            self._emit_status("Автокликер остановлен.")
+            self._emit_status(tr("ac.stopped"))
             if self.on_finished is not None:
                 self.on_finished()

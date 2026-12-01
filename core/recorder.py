@@ -156,21 +156,34 @@ class MacroRecorder:
             self._last_event_time = now
             self._last_move_time = now
             self._last_move_pos = None
-            self._recording = True
 
-        self._kb_listener = keyboard.Listener(
-            on_press=self._on_key_press,
-            on_release=self._on_key_release,
-        )
-        self._mouse_listener = mouse.Listener(
-            on_move=self._on_mouse_move,
-            on_click=self._on_mouse_click,
-            on_scroll=self._on_mouse_scroll,
-        )
-        self._kb_listener.daemon = True
-        self._mouse_listener.daemon = True
-        self._kb_listener.start()
-        self._mouse_listener.start()
+            kb_listener = keyboard.Listener(
+                on_press=self._on_key_press,
+                on_release=self._on_key_release,
+            )
+            mouse_listener = mouse.Listener(
+                on_move=self._on_mouse_move,
+                on_click=self._on_mouse_click,
+                on_scroll=self._on_mouse_scroll,
+            )
+            kb_listener.daemon = True
+            mouse_listener.daemon = True
+            self._kb_listener = kb_listener
+            self._mouse_listener = mouse_listener
+            self._recording = True
+            try:
+                kb_listener.start()
+                mouse_listener.start()
+            except Exception:
+                self._recording = False
+                self._kb_listener = None
+                self._mouse_listener = None
+                for listener in (kb_listener, mouse_listener):
+                    try:
+                        listener.stop()
+                    except Exception as exc:
+                        logger.debug("Cleanup listener after failed start: %s", exc)
+                raise
 
     def stop(self) -> list[dict[str, Any]]:
         with self._lock:

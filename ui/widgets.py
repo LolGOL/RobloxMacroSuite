@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import ctypes
-import math
+import logging
 import sys
 import time
 from typing import Callable
@@ -11,7 +11,6 @@ from typing import Callable
 from PySide6.QtCore import (
     QEvent,
     QEasingCurve,
-    QParallelAnimationGroup,
     QPoint,
     QPointF,
     QPropertyAnimation,
@@ -39,10 +38,8 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollBar,
-    QSizePolicy,
     QSlider,
     QSpinBox,
-    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -1091,8 +1088,8 @@ class HotkeyBadgeButton(QPushButton):
         self._capturing = False
         try:
             self.releaseKeyboard()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("releaseKeyboard failed: %s", exc)
         self.setProperty("capturing", False)
         refresh_style(self)
 
@@ -1415,8 +1412,11 @@ class PixelPickerOverlay(QFrame):
         self._timer.start()
 
     def stop_picking(self) -> None:
+        from core import pixel_trigger
+
         self._timer.stop()
         self.hide()
+        pixel_trigger.close_thread_sct()
 
     def _poll(self) -> None:
         from core import pixel_trigger, roblox_detector, win_input
@@ -1443,7 +1443,8 @@ class PixelPickerOverlay(QFrame):
 
         try:
             r, g, b = pixel_trigger.get_pixel_rgb(x, y)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).debug("PixelPicker capture error at (%s, %s): %s", x, y, exc)
             r, g, b = 0, 0, 0
 
         self._swatch.setStyleSheet(
@@ -2198,7 +2199,11 @@ class ManualStepOverlay(QFrame):
         self._title_lbl.setText(tr("step_dlg.edit_title"))
         self._ok_btn.setText(tr("modal.save"))
         self._type_combo.setEnabled(False)
-        self._delay_spin.setValue(float(step.get("delay", 0.0)))
+        try:
+            delay_val = max(0.0, float(step.get("delay") if step.get("delay") is not None else 0.0))
+        except (TypeError, ValueError):
+            delay_val = 0.0
+        self._delay_spin.setValue(delay_val)
 
         if stype in ("key_down", "key_up"):
             idx = self._type_combo.findData("key")
@@ -2236,15 +2241,28 @@ class ManualStepOverlay(QFrame):
             )
             rgb = step.get("rgb") or [255, 255, 255]
             if isinstance(rgb, (list, tuple)) and len(rgb) >= 3:
-                self._px_r_spin.setValue(int(rgb[0]))
-                self._px_g_spin.setValue(int(rgb[1]))
-                self._px_b_spin.setValue(int(rgb[2]))
+                try:
+                    self._px_r_spin.setValue(max(0, min(255, int(rgb[0]))))
+                    self._px_g_spin.setValue(max(0, min(255, int(rgb[1]))))
+                    self._px_b_spin.setValue(max(0, min(255, int(rgb[2]))))
+                except (TypeError, ValueError):
+                    self._px_r_spin.setValue(255)
+                    self._px_g_spin.setValue(255)
+                    self._px_b_spin.setValue(255)
                 self._refresh_pixel_swatch()
-            self._px_tol_spin.setValue(int(step.get("tolerance", 15)))
+            try:
+                tol_val = int(step.get("tolerance") if step.get("tolerance") is not None else 15)
+            except (TypeError, ValueError):
+                tol_val = 15
+            self._px_tol_spin.setValue(max(0, min(50, tol_val)))
             cond_idx = self._px_cond_combo.findData(str(step.get("condition", "match")))
             if cond_idx >= 0:
                 self._px_cond_combo.setCurrentIndex(cond_idx)
-            self._px_timeout_spin.setValue(float(step.get("timeout_sec", 10.0)))
+            try:
+                px_tout = float(step.get("timeout_sec") if step.get("timeout_sec") is not None else 10.0)
+            except (TypeError, ValueError):
+                px_tout = 10.0
+            self._px_timeout_spin.setValue(max(0.5, min(300.0, px_tout)))
             tout_idx = self._px_ontimeout_combo.findData(str(step.get("on_timeout", "continue")))
             if tout_idx >= 0:
                 self._px_ontimeout_combo.setCurrentIndex(tout_idx)
@@ -2253,8 +2271,16 @@ class ManualStepOverlay(QFrame):
 
             idx = self._type_combo.findData(stype)
             self._type_combo.setCurrentIndex(max(0, idx))
-            self._img_thr_spin.setValue(max(50, min(100, int(round(float(step.get("threshold", 0.85)) * 100.0)))))
-            self._img_timeout_spin.setValue(max(0.5, min(300.0, float(step.get("timeout_sec", 10.0)))))
+            try:
+                thr_val = float(step.get("threshold") if step.get("threshold") is not None else 0.85)
+            except (TypeError, ValueError):
+                thr_val = 0.85
+            try:
+                img_tout = float(step.get("timeout_sec") if step.get("timeout_sec") is not None else 10.0)
+            except (TypeError, ValueError):
+                img_tout = 10.0
+            self._img_thr_spin.setValue(max(50, min(100, int(round(thr_val * 100.0)))))
+            self._img_timeout_spin.setValue(max(0.5, min(300.0, img_tout)))
             if stype == "click_image":
                 act = str(step.get("action_type") or "click").strip().lower()
                 act_idx = self._img_action_combo.findData(act if act in ("click", "key") else "click")
@@ -2270,7 +2296,8 @@ class ManualStepOverlay(QFrame):
             if b64:
                 try:
                     self._set_image_preview(vision.base64_to_qimage(b64))
-                except Exception:
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("Failed to decode image preview: %s", exc)
                     self._set_image_preview(None)
             else:
                 self._set_image_preview(None)
@@ -2461,15 +2488,16 @@ class HudOverlayWidget(QFrame):
         super().showEvent(event)  # type: ignore[arg-type]
         if sys.platform == "win32":
             try:
+                from core import win_input
+
                 hwnd = int(self.winId())
                 GWL_EXSTYLE = -20
                 WS_EX_NOACTIVATE = 0x08000000
                 WS_EX_TOOLWINDOW = 0x00000080
-                user32 = ctypes.windll.user32
-                ex_style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-                user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
-            except Exception:
-                pass
+                ex_style = win_input.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                win_input.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+            except Exception as exc:
+                logging.getLogger(__name__).debug("Failed to apply HUD extended window style: %s", exc)
 
     def reposition(self) -> None:
         self.adjustSize()

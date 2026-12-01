@@ -6,12 +6,15 @@ from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass
+import logging
 import os
 import threading
 import time
 from typing import Any, Callable, Iterator, Tuple
 
 from core.mouse_bezier import CubicBezierCurve, ResidualAccumulator, create_bezier_curve
+
+logger = logging.getLogger(__name__)
 
 # Pointer-sized unsigned integer for dwExtraInfo (8 bytes on x64, 4 bytes on x86)
 ULONG_PTR = ctypes.c_uint64 if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_uint32
@@ -105,7 +108,10 @@ class INPUT(ctypes.Structure):
 user32 = ctypes.windll.user32
 user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
 user32.SendInput.restype = wintypes.UINT
+user32.GetForegroundWindow.argtypes = ()
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.IsWindow.argtypes = (wintypes.HWND,)
+user32.IsWindow.restype = wintypes.BOOL
 user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
 user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 user32.IsWindowVisible.argtypes = (wintypes.HWND,)
@@ -122,6 +128,16 @@ user32.AttachThreadInput.argtypes = (wintypes.DWORD, wintypes.DWORD, wintypes.BO
 user32.AttachThreadInput.restype = wintypes.BOOL
 user32.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
 user32.GetCursorPos.restype = wintypes.BOOL
+user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+user32.GetSystemMetrics.restype = ctypes.c_int
+user32.MapVirtualKeyW.argtypes = (wintypes.UINT, wintypes.UINT)
+user32.MapVirtualKeyW.restype = wintypes.UINT
+user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
+user32.GetWindowLongW.restype = wintypes.LONG
+user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, wintypes.LONG)
+user32.SetWindowLongW.restype = wintypes.LONG
 
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.EnumWindows.argtypes = (WNDENUMPROC, wintypes.LPARAM)
@@ -148,7 +164,8 @@ try:
     winmm.timeBeginPeriod.restype = wintypes.UINT
     winmm.timeEndPeriod.argtypes = (wintypes.UINT,)
     winmm.timeEndPeriod.restype = wintypes.UINT
-except Exception:
+except Exception as exc:
+    logger.debug("winmm unavailable: %s", exc)
     winmm = None
 
 # Hardware Set-1 scan codes (compatible with DirectInput / Roblox)
@@ -273,12 +290,14 @@ def enable_dpi_awareness() -> None:
         user32.SetProcessDpiAwarenessContext.restype = wintypes.BOOL
         if user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
             return
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("SetProcessDpiAwarenessContext(-4) unavailable: %s", exc)
     try:
+        user32.SetProcessDPIAware.argtypes = ()
+        user32.SetProcessDPIAware.restype = wintypes.BOOL
         user32.SetProcessDPIAware()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("SetProcessDPIAware failed: %s", exc)
 
 
 def get_cursor_pos() -> Tuple[int, int]:
@@ -320,8 +339,7 @@ def _record_uipi_status(sent: int) -> None:
         try:
             cb()
         except Exception as exc:
-            import logging
-            logging.getLogger(__name__).debug("UIPI callback failed: %s", exc)
+            logger.debug("UIPI callback failed: %s", exc)
 
 
 def _send_input(*inputs: INPUT, track_uipi: bool = True) -> int:
@@ -395,15 +413,6 @@ def key_up(key_name: str | None = None, scan_code: int | None = None, extended: 
         ki=KEYBDINPUT(wVk=0, wScan=scan_code, dwFlags=flags, time=0, dwExtraInfo=0),
     )
     return _send_input(inp) == 1
-
-
-def tap_key(key_name: str, hold_seconds: float = 0.08) -> bool:
-    """Press and release a key with a short hold duration."""
-    if not key_down(key_name=key_name):
-        return False
-    if hold_seconds > 0:
-        time.sleep(hold_seconds)
-    return key_up(key_name=key_name)
 
 
 def _to_absolute_coords(x: int, y: int) -> Tuple[int, int]:
@@ -512,7 +521,8 @@ def high_resolution_timer(period_ms: int = 1) -> Iterator[None]:
     if winmm is not None:
         try:
             acquired = int(winmm.timeBeginPeriod(int(period_ms))) == 0
-        except Exception:
+        except Exception as exc:
+            logger.debug("timeBeginPeriod(%s) failed: %s", period_ms, exc)
             acquired = False
     try:
         yield
@@ -520,8 +530,8 @@ def high_resolution_timer(period_ms: int = 1) -> Iterator[None]:
         if acquired and winmm is not None:
             try:
                 winmm.timeEndPeriod(int(period_ms))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("timeEndPeriod(%s) failed: %s", period_ms, exc)
 
 
 def _hybrid_wait(
@@ -794,7 +804,8 @@ def _mouse_button_flags(button: str, is_down: bool) -> Tuple[int, int]:
 def mouse_down(button: str = "left", x: int | None = None, y: int | None = None) -> bool:
     """Press a mouse button, optionally moving to (x, y) first."""
     if x is not None and y is not None:
-        move_mouse(x, y)
+        if not move_mouse(x, y):
+            return False
     flags, mouse_data = _mouse_button_flags(button, is_down=True)
     inp = INPUT(
         type=INPUT_MOUSE,
@@ -806,7 +817,8 @@ def mouse_down(button: str = "left", x: int | None = None, y: int | None = None)
 def mouse_up(button: str = "left", x: int | None = None, y: int | None = None) -> bool:
     """Release a mouse button, optionally moving to (x, y) first."""
     if x is not None and y is not None:
-        move_mouse(x, y)
+        if not move_mouse(x, y):
+            return False
     flags, mouse_data = _mouse_button_flags(button, is_down=False)
     inp = INPUT(
         type=INPUT_MOUSE,
@@ -818,9 +830,11 @@ def mouse_up(button: str = "left", x: int | None = None, y: int | None = None) -
 def mouse_scroll(dx: int = 0, dy: int = 0, x: int | None = None, y: int | None = None) -> bool:
     """Scroll mouse wheel vertically/horizontally."""
     if x is not None and y is not None:
-        move_mouse(x, y)
+        if not move_mouse(x, y):
+            return False
     sent = 0
     expected = 0
+    any_blocked = False
     if dy:
         expected += 1
         data_y = ctypes.c_uint32(int(dy) * 120).value
@@ -828,7 +842,10 @@ def mouse_scroll(dx: int = 0, dy: int = 0, x: int | None = None, y: int | None =
             type=INPUT_MOUSE,
             mi=MOUSEINPUT(dx=0, dy=0, mouseData=data_y, dwFlags=MOUSEEVENTF_WHEEL, time=0, dwExtraInfo=0),
         )
-        sent += _send_input(inp_y)
+        res_y = _send_input(inp_y)
+        sent += res_y
+        if res_y == 0:
+            any_blocked = True
     if dx:
         expected += 1
         data_x = ctypes.c_uint32(int(dx) * 120).value
@@ -836,21 +853,13 @@ def mouse_scroll(dx: int = 0, dy: int = 0, x: int | None = None, y: int | None =
             type=INPUT_MOUSE,
             mi=MOUSEINPUT(dx=0, dy=0, mouseData=data_x, dwFlags=MOUSEEVENTF_HWHEEL, time=0, dwExtraInfo=0),
         )
-        sent += _send_input(inp_x)
+        res_x = _send_input(inp_x)
+        sent += res_x
+        if res_x == 0:
+            any_blocked = True
+    if any_blocked:
+        _thread_uipi_state.blocked = True
     return expected == 0 or sent == expected
-
-
-def get_active_window_title() -> str:
-    """Return the title of the current foreground window."""
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return ""
-    length = user32.GetWindowTextLengthW(hwnd)
-    if length <= 0:
-        return ""
-    buf = ctypes.create_unicode_buffer(length + 1)
-    user32.GetWindowTextW(hwnd, buf, length + 1)
-    return buf.value
 
 
 def is_roblox_executable_path(exe_path: str) -> bool:
@@ -872,24 +881,6 @@ def is_roblox_executable_path(exe_path: str) -> bool:
         return os.path.commonpath([norm_exe, versions_dir]) == versions_dir
     except ValueError:
         return False
-
-
-def _get_process_path_by_pid(pid: int) -> str:
-    """Return full executable path for a process ID, excluding self."""
-    from core.roblox_detector import get_process_path_by_pid
-
-    return get_process_path_by_pid(pid)
-
-
-def get_foreground_process_path() -> str:
-    """Return full executable path of the foreground window's process, excluding self."""
-    hwnd = user32.GetForegroundWindow()
-    if not hwnd:
-        return ""
-
-    pid = wintypes.DWORD(0)
-    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    return _get_process_path_by_pid(int(pid.value))
 
 
 def is_roblox_active() -> bool:
@@ -921,7 +912,7 @@ def _tap_vk_menu() -> None:
 
 def _activate_window(hwnd: int) -> None:
     """Bring hwnd to foreground using AttachThreadInput and VK_MENU fallback."""
-    if not hwnd:
+    if not hwnd or not user32.IsWindow(hwnd):
         return
     fg_hwnd = int(user32.GetForegroundWindow() or 0)
     if fg_hwnd == hwnd:
@@ -951,7 +942,10 @@ def _activate_window(hwnd: int) -> None:
             user32.AttachThreadInput(cur_tid, fg_tid, False)
 
 
-def focus_roblox_and_run(action_fn: Callable[[], Any]) -> bool:
+def focus_roblox_and_run(
+    action_fn: Callable[[], Any],
+    stop_event: threading.Event | None = None,
+) -> bool:
     """Temporarily focus RobloxPlayerBeta.exe, run action_fn, and restore previous window."""
     if is_roblox_active():
         result = action_fn()
@@ -967,7 +961,11 @@ def focus_roblox_and_run(action_fn: Callable[[], Any]) -> bool:
         if was_minimized:
             user32.ShowWindow(roblox_hwnd, SW_RESTORE)
         _activate_window(roblox_hwnd)
-        time.sleep(0.15)
+        if stop_event is not None:
+            if stop_event.wait(0.15):
+                return False
+        else:
+            time.sleep(0.15)
         result = action_fn()
         return True if result is None else bool(result)
     finally:

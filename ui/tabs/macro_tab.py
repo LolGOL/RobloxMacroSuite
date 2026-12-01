@@ -500,13 +500,17 @@ class MacroTab(QWidget):
             is_play = self.service.is_playing
             busy = is_rec or is_play
 
-            self.btn_record.setText(tr("macro.rec_stop", key=rec_badge) if is_rec else tr("macro.rec", key=rec_badge))
+            rec_txt = tr("macro.rec_stop", key=rec_badge) if is_rec else tr("macro.rec", key=rec_badge)
+            play_txt = tr("macro.play", key=play_badge)
+            stop_txt = tr("macro.stop", key=stop_badge)
+
+            self.btn_record.setText(self.btn_record.fontMetrics().elidedText(rec_txt, Qt.TextElideMode.ElideRight, 114))
             self.btn_record.setProperty("recording", is_rec)
             refresh_style(self.btn_record)
 
-            self.btn_play.setText(tr("macro.play", key=play_badge))
+            self.btn_play.setText(self.btn_play.fontMetrics().elidedText(play_txt, Qt.TextElideMode.ElideRight, 114))
             self.btn_play.setEnabled(not is_play and not is_rec)
-            self.btn_stop.setText(tr("macro.stop", key=stop_badge))
+            self.btn_stop.setText(self.btn_stop.fontMetrics().elidedText(stop_txt, Qt.TextElideMode.ElideRight, 102))
 
             for w in (
                 self.profile_combo,
@@ -711,7 +715,11 @@ class MacroTab(QWidget):
         param_item.setFlags(ro_flags)
         param_item.setToolTip(format_step_tooltip(step))
 
-        delay_item = QTableWidgetItem(f"{float(step.get('delay', 0.0)):.4f}")
+        try:
+            delay_val = float(step.get("delay", 0.0) or 0.0)
+        except (TypeError, ValueError):
+            delay_val = 0.0
+        delay_item = QTableWidgetItem(f"{delay_val:.4f}")
         delay_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         delay_item.setFlags(ro_flags | Qt.ItemFlag.ItemIsEditable)
 

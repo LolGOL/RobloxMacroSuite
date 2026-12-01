@@ -63,7 +63,7 @@ class MacroPlayer:
         smooth_mouse: bool = False,
     ) -> bool:
         if not steps:
-            self._emit_status("Список шагов пуст.")
+            self._emit_status(tr("player.empty_steps"))
             return False
 
         with self._lock:
@@ -95,7 +95,7 @@ class MacroPlayer:
                 thread = self._thread
             if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
                 thread.join(timeout=timeout)
-            self._release_all_inputs()
+        self._release_all_inputs()
 
     def _emit_status(self, message: str) -> None:
         if self.on_status is not None:
@@ -238,43 +238,59 @@ class MacroPlayer:
         ok = True
         is_win_rel = roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL
         if stype == "key_down":
-            key_name = step.get("key")
+            raw_key = step.get("key")
+            key_name = str(raw_key).strip().lower() if raw_key else None
             scan_code = step.get("scan_code")
             extended = step.get("extended")
             vk = step.get("vk")
-            ok = win_input.key_down(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
-            if ok and key_name:
-                with self._input_lock:
-                    self._held_keys[str(key_name)] = (scan_code, extended, vk)
+            track_id = key_name or (
+                f"__scan:{int(scan_code or 0)}:{int(bool(extended))}:{int(vk or 0)}"
+                if (scan_code or vk)
+                else ""
+            )
+            with self._input_lock:
+                if self._stop_event.is_set():
+                    return False
+                ok = win_input.key_down(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
+                if ok and track_id:
+                    self._held_keys[track_id] = (scan_code, extended, vk)
         elif stype == "key_up":
-            key_name = step.get("key")
+            raw_key = step.get("key")
+            key_name = str(raw_key).strip().lower() if raw_key else None
             scan_code = step.get("scan_code")
             extended = step.get("extended")
             vk = step.get("vk")
+            track_id = key_name or (
+                f"__scan:{int(scan_code or 0)}:{int(bool(extended))}:{int(vk or 0)}"
+                if (scan_code or vk)
+                else ""
+            )
             ok = win_input.key_up(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
-            if key_name:
+            if track_id:
                 with self._input_lock:
-                    self._held_keys.pop(str(key_name), None)
+                    self._held_keys.pop(track_id, None)
         elif stype == "mouse_move":
             if step.get("x") is None or step.get("y") is None:
                 return False
             ok = win_input.move_mouse(int(step["x"]), int(step["y"]))
         elif stype == "mouse_move_rel":
-            ok = win_input.move_mouse_relative(int(step.get("dx", 0)), int(step.get("dy", 0)))
+            ok = win_input.move_mouse_relative(int(step.get("dx", 0) or 0), int(step.get("dy", 0) or 0))
         elif stype == "wait":
             ok = True
         elif stype == "mouse_down":
             if is_win_rel and (step.get("x") is None or step.get("y") is None):
                 return False
-            btn = str(step.get("button", "left"))
-            ok = win_input.mouse_down(btn, step.get("x"), step.get("y"))
-            if ok:
-                with self._input_lock:
+            btn = str(step.get("button") or "left").strip().lower() or "left"
+            with self._input_lock:
+                if self._stop_event.is_set():
+                    return False
+                ok = win_input.mouse_down(btn, step.get("x"), step.get("y"))
+                if ok:
                     self._held_buttons.add(btn)
         elif stype == "mouse_up":
             if is_win_rel and (step.get("x") is None or step.get("y") is None):
                 return False
-            btn = str(step.get("button", "left"))
+            btn = str(step.get("button") or "left").strip().lower() or "left"
             ok = win_input.mouse_up(btn, step.get("x"), step.get("y"))
             with self._input_lock:
                 self._held_buttons.discard(btn)
@@ -282,8 +298,8 @@ class MacroPlayer:
             if is_win_rel and (step.get("x") is None or step.get("y") is None):
                 return False
             ok = win_input.mouse_scroll(
-                int(step.get("dx", 0)),
-                int(step.get("dy", 0)),
+                int(step.get("dx", 0) or 0),
+                int(step.get("dy", 0) or 0),
                 step.get("x"),
                 step.get("y"),
             )
@@ -306,15 +322,24 @@ class MacroPlayer:
 
         x = resolved_init.get("x")
         y = resolved_init.get("y")
-        raw_rgb = step.get("rgb") or (255, 255, 255)
-        target_rgb = (int(raw_rgb[0]), int(raw_rgb[1]), int(raw_rgb[2]))
-        tolerance = max(0, min(50, int(step.get("tolerance", 15))))
-        condition = str(step.get("condition", "match")).strip().lower()
-        timeout_sec = float(step.get("timeout_sec", 10.0))
-        on_timeout = str(step.get("on_timeout", "continue")).strip().lower()
+        raw_rgb = step.get("rgb")
+        if isinstance(raw_rgb, (list, tuple)) and len(raw_rgb) >= 3:
+            target_rgb = (int(raw_rgb[0]), int(raw_rgb[1]), int(raw_rgb[2]))
+        else:
+            target_rgb = (255, 255, 255)
+        try:
+            tolerance = max(0, min(50, int(step.get("tolerance") if step.get("tolerance") is not None else 15)))
+        except (TypeError, ValueError):
+            tolerance = 15
+        condition = str(step.get("condition") or "match").strip().lower()
+        try:
+            timeout_sec = max(0.0, float(step.get("timeout_sec") if step.get("timeout_sec") is not None else 10.0))
+        except (TypeError, ValueError):
+            timeout_sec = 10.0
+        on_timeout = str(step.get("on_timeout") or "continue").strip().lower()
 
         if x is not None and y is not None:
-            self._emit_status(f"Ожидание пикселя ({int(x)}, {int(y)}) RGB{target_rgb}...")
+            self._emit_status(tr("player.wait_pixel", x=int(x), y=int(y), rgb=target_rgb))
         start_ts = time.perf_counter()
 
         while not self._stop_event.is_set():
@@ -344,9 +369,9 @@ class MacroPlayer:
 
             if timeout_sec > 0 and (time.perf_counter() - start_ts) >= timeout_sec:
                 if on_timeout == "stop":
-                    self._emit_status("Таймаут пиксельного триггера — остановка.")
+                    self._emit_status(tr("player.wait_pixel_stop"))
                     return False, True
-                self._emit_status("Таймаут пиксельного триггера — продолжение.")
+                self._emit_status(tr("player.wait_pixel_cont"))
                 return True, False
 
             if self._stop_event.wait(0.02):
@@ -417,14 +442,23 @@ class MacroPlayer:
         if template_rgb is None:
             return False, False
 
-        threshold = max(0.5, min(1.0, float(step.get("threshold", vision.DEFAULT_MATCH_THRESHOLD))))
-        timeout_sec = max(0.0, float(step.get("timeout_sec", 10.0)))
-        on_timeout = str(step.get("on_timeout", "continue")).strip().lower()
+        try:
+            raw_thr = step.get("threshold")
+            threshold = max(0.5, min(1.0, float(vision.DEFAULT_MATCH_THRESHOLD if raw_thr is None else raw_thr)))
+        except (TypeError, ValueError):
+            threshold = vision.DEFAULT_MATCH_THRESHOLD
+        try:
+            raw_tout = step.get("timeout_sec")
+            timeout_sec = max(0.0, float(10.0 if raw_tout is None else raw_tout))
+        except (TypeError, ValueError):
+            timeout_sec = 10.0
+        on_timeout = str(step.get("on_timeout") or "continue").strip().lower()
         fast_mode = stype == "click_image" and bool(step.get("fast_mode", False))
         poll_interval = 0.05 if fast_mode else 0.18
-        size = step.get("template_size") or [template_rgb.shape[1], template_rgb.shape[0]]
+        actual_w = int(template_rgb.shape[1])
+        actual_h = int(template_rgb.shape[0])
         self._emit_status(
-            tr("player.image_searching", w=int(size[0]), h=int(size[1]), thr=int(round(threshold * 100)))
+            tr("player.image_searching", w=actual_w, h=actual_h, thr=int(round(threshold * 100)))
         )
 
         match, stopped = self._wait_for_template(
@@ -440,13 +474,13 @@ class MacroPlayer:
         if match is None:
             logger.warning(
                 "Template (%sx%s, thr=%.2f) not found within %.1fs for step '%s'",
-                size[0],
-                size[1],
+                actual_w,
+                actual_h,
                 threshold,
                 timeout_sec,
                 stype,
             )
-            if stype == "wait_image" and on_timeout == "stop":
+            if on_timeout == "stop":
                 self._emit_status(tr("player.image_timeout_stop", secs=timeout_sec))
                 return False, True
             self._emit_status(tr("player.image_timeout_continue", secs=timeout_sec))
@@ -466,19 +500,24 @@ class MacroPlayer:
                 return False, False
             if not self._wait_if_roblox_inactive(require_roblox):
                 return False, True
-            pressed = win_input.key_down(key_name=key_name)
-            if pressed:
-                with self._input_lock:
+            with self._input_lock:
+                if self._stop_event.is_set():
+                    return False, True
+                pressed = win_input.key_down(key_name=key_name)
+                if pressed:
                     self._held_keys[key_name] = (None, None, None)
+            if pressed:
                 interrupted = self._stop_event.wait(0.03)
                 win_input.key_up(key_name=key_name)
                 with self._input_lock:
                     self._held_keys.pop(key_name, None)
                 if interrupted:
                     return False, True
-            self._emit_status(
-                tr("player.image_key_pressed", key=key_name.upper(), x=cx, y=cy, conf=int(round(conf * 100)))
-            )
+                self._emit_status(
+                    tr("player.image_key_pressed", key=key_name.upper(), x=cx, y=cy, conf=int(round(conf * 100)))
+                )
+            else:
+                logger.warning("Image step 'click_image' failed to press key '%s'", key_name)
             return pressed, False
 
         if fast_mode:
@@ -508,17 +547,20 @@ class MacroPlayer:
         if not self._wait_if_roblox_inactive(require_roblox):
             return False, True
 
-        clicked = win_input.mouse_down("left")
-        if clicked:
-            with self._input_lock:
+        with self._input_lock:
+            if self._stop_event.is_set():
+                return False, True
+            clicked = win_input.mouse_down("left")
+            if clicked:
                 self._held_buttons.add("left")
+        if clicked:
             interrupted = self._stop_event.wait(0.03)
             win_input.mouse_up("left")
             with self._input_lock:
                 self._held_buttons.discard("left")
             if interrupted:
                 return False, True
-        self._emit_status(tr("player.image_clicked", x=cx, y=cy, conf=int(round(conf * 100))))
+            self._emit_status(tr("player.image_clicked", x=cx, y=cy, conf=int(round(conf * 100))))
         return clicked, False
 
     def _plan_smooth_move(self, step: dict[str, Any], base_delay: float, speed: float) -> tuple[float, float]:
@@ -616,7 +658,8 @@ class MacroPlayer:
     ) -> None:
         cycle = 0
         stopped_by_trigger = False
-        has_image_steps = any(s.get("type") in ("click_image", "wait_image") for s in steps)
+        safe_steps = [s for s in steps if isinstance(s, dict)]
+        has_image_steps = any(s.get("type") in ("click_image", "wait_image") for s in safe_steps)
         template_cache: dict[str, Any] = {}
         timer_ctx = win_input.high_resolution_timer(1) if (smooth_mouse or has_image_steps) else nullcontext()
         try:
@@ -624,79 +667,83 @@ class MacroPlayer:
                 while not self._stop_event.is_set() and not stopped_by_trigger and (infinite or cycle < loops):
                     cycle += 1
                     cycle_label = f"∞ (#{cycle})" if infinite else f"{cycle}/{loops}"
-                    self._emit_status(f"Воспроизведение макроса: цикл {cycle_label}")
+                    self._emit_status(tr("player.cycle", cycle=cycle_label))
                     screen_metrics = (
                         win_input.get_virtual_screen_metrics()
                         if (smooth_mouse or has_image_steps)
                         else None
                     )
 
-                    for idx, step in enumerate(steps):
+                    for idx, step in enumerate(safe_steps):
                         if self._stop_event.is_set():
                             break
+                        try:
+                            raw_delay = step.get("delay", 0.0)
+                            base_delay = max(0.0, float(0.0 if raw_delay is None else raw_delay)) / speed
+                            if randomize_timing and base_delay > 0:
+                                base_delay *= random.uniform(0.85, 1.15)
 
-                        base_delay = float(step.get("delay", 0.0)) / speed
-                        if randomize_timing and base_delay > 0:
-                            base_delay *= random.uniform(0.85, 1.15)
-
-                        if smooth_mouse:
-                            pre_sleep, move_duration = self._plan_smooth_move(step, base_delay, speed)
-                        else:
-                            pre_sleep, move_duration = base_delay, 0.0
-
-                        if not self._sleep_interruptible(pre_sleep, require_roblox):
-                            break
-                        if not self._wait_if_roblox_inactive(require_roblox):
-                            break
-
-                        stype = step.get("type")
-                        if stype == "wait_pixel":
-                            step_ok, should_stop = self._execute_wait_pixel(step, require_roblox)
-                            if should_stop:
-                                stopped_by_trigger = True
-                                if self.on_step is not None:
-                                    self.on_step(idx, cycle)
-                                break
-                        elif stype in ("click_image", "wait_image"):
-                            step_ok, should_stop = self._execute_image_step(
-                                step,
-                                require_roblox,
-                                speed,
-                                screen_metrics,
-                                template_cache,
-                            )
-                            if should_stop:
-                                stopped_by_trigger = True
-                                if self.on_step is not None:
-                                    self.on_step(idx, cycle)
-                                break
-                        else:
-                            exec_step, _ = self._resolve_step_coordinates(
-                                step,
-                                require_roblox,
-                                wait_if_missing=True,
-                                emit_warning=True,
-                            )
-                            if self._stop_event.is_set():
-                                break
-                            if move_duration > 0.0:
-                                step_ok = self._execute_smooth_step(
-                                    exec_step,
-                                    move_duration,
-                                    require_roblox,
-                                    screen_metrics,
-                                )
+                            if smooth_mouse:
+                                pre_sleep, move_duration = self._plan_smooth_move(step, base_delay, speed)
                             else:
-                                step_ok = self._execute_step(exec_step)
-                        if not step_ok and win_input.consume_input_blocked():
-                            self._emit_status(UIPI_BLOCKED_MESSAGE)
-                            if self.on_uipi_blocked is not None:
-                                self.on_uipi_blocked()
-                        elif step_ok and self.on_input_success is not None:
-                            if self._should_require_roblox(require_roblox) or win_input.is_roblox_active():
-                                self.on_input_success()
-                        if self.on_step is not None:
-                            self.on_step(idx, cycle)
+                                pre_sleep, move_duration = base_delay, 0.0
+
+                            if not self._sleep_interruptible(pre_sleep, require_roblox):
+                                break
+                            if not self._wait_if_roblox_inactive(require_roblox):
+                                break
+
+                            stype = step.get("type")
+                            if stype == "wait_pixel":
+                                step_ok, should_stop = self._execute_wait_pixel(step, require_roblox)
+                                if should_stop:
+                                    stopped_by_trigger = True
+                                    if self.on_step is not None:
+                                        self.on_step(idx, cycle)
+                                    break
+                            elif stype in ("click_image", "wait_image"):
+                                step_ok, should_stop = self._execute_image_step(
+                                    step,
+                                    require_roblox,
+                                    speed,
+                                    screen_metrics,
+                                    template_cache,
+                                )
+                                if should_stop:
+                                    stopped_by_trigger = True
+                                    if self.on_step is not None:
+                                        self.on_step(idx, cycle)
+                                    break
+                            else:
+                                exec_step, _ = self._resolve_step_coordinates(
+                                    step,
+                                    require_roblox,
+                                    wait_if_missing=True,
+                                    emit_warning=True,
+                                )
+                                if self._stop_event.is_set():
+                                    break
+                                if move_duration > 0.0:
+                                    step_ok = self._execute_smooth_step(
+                                        exec_step,
+                                        move_duration,
+                                        require_roblox,
+                                        screen_metrics,
+                                    )
+                                else:
+                                    step_ok = self._execute_step(exec_step)
+                            if not step_ok and win_input.consume_input_blocked():
+                                self._emit_status(UIPI_BLOCKED_MESSAGE)
+                                if self.on_uipi_blocked is not None:
+                                    self.on_uipi_blocked()
+                            elif step_ok and self.on_input_success is not None:
+                                if self._should_require_roblox(require_roblox) or win_input.is_roblox_active():
+                                    self.on_input_success()
+                            if self.on_step is not None:
+                                self.on_step(idx, cycle)
+                        except Exception as exc:
+                            logger.warning("Skipping malformed macro step #%d (%s): %s", idx, step.get("type"), exc)
+                            continue
         finally:
             self._release_all_inputs()
             pixel_trigger.close_thread_sct()
@@ -704,9 +751,9 @@ class MacroPlayer:
                 if self._thread is threading.current_thread():
                     self._thread = None
             if self._stop_event.is_set() or stopped_by_trigger:
-                self._emit_status("Воспроизведение остановлено.")
+                self._emit_status(tr("player.stopped"))
             else:
-                self._emit_status("Воспроизведение завершено.")
+                self._emit_status(tr("player.finished"))
             if self.on_finished is not None:
                 self.on_finished()
 
@@ -751,7 +798,7 @@ class AntiAFKWorker:
         raw_keys = self.DEFAULT_KEYS if allowed_keys is None else allowed_keys
         keys = [k.strip().lower() for k in raw_keys if k.strip()]
         if normalized_mode == AFK_MODE_RANDOM and not keys:
-            self._emit_status("Ошибка Анти-АФК: не выбрано ни одной клавиши.")
+            self._emit_status(tr("afk.worker_no_keys"))
             return False
 
         min_sec = max(1.0, float(min_interval))
@@ -815,7 +862,7 @@ class AntiAFKWorker:
 
         if mode == AFK_MODE_SAFE_ZOOM:
             hold_sec = 0.08
-            label = "I → O (зум)"
+            label = tr("afk.zoom_label")
             if not self._press_and_hold("i", hold_sec):
                 return False, label, 0.2
             if self._stop_event.wait(0.2):
@@ -842,7 +889,7 @@ class AntiAFKWorker:
                 wait_sec = random.uniform(min_sec, max_sec)
                 remaining = wait_sec
                 while remaining > 0 and not self._stop_event.is_set():
-                    self._emit_status(f"Анти-АФК активен: следующее действие через {int(round(remaining))} с")
+                    self._emit_status(tr("afk.worker_countdown", secs=int(round(remaining))))
                     step = min(1.0, remaining)
                     if self._stop_event.wait(step):
                         return
@@ -860,9 +907,11 @@ class AntiAFKWorker:
                         outcome.append(res)
                         return res[0]
 
-                    win_input.focus_roblox_and_run(_run_focused)
+                    win_input.focus_roblox_and_run(_run_focused, stop_event=self._stop_event)
+                    if self._stop_event.is_set():
+                        return
                     if not outcome:
-                        self._emit_status("Анти-АФК: окно RobloxPlayerBeta.exe не найдено.")
+                        self._emit_status(tr("afk.worker_not_found"))
                         continue
                     ok, label, duration_sec = outcome[0]
                 else:
@@ -871,7 +920,7 @@ class AntiAFKWorker:
                         if not self._eval_flag(require_roblox) or win_input.is_roblox_active():
                             break
                         if not waiting_logged:
-                            self._emit_status("Анти-АФК: ожидание активного окна Roblox...")
+                            self._emit_status(tr("afk.worker_waiting"))
                             waiting_logged = True
                         if self._stop_event.wait(0.5):
                             return
@@ -890,12 +939,12 @@ class AntiAFKWorker:
                 if ok:
                     if self.on_action is not None:
                         self.on_action(label, duration_sec, wait_sec)
-                    self._emit_status(f"Анти-АФК: выполнено {label} ({duration_sec:.2f} с)")
+                    self._emit_status(tr("afk.worker_done", label=label, dur=duration_sec))
         finally:
             with self._lock:
                 if self._thread is threading.current_thread():
                     self._thread = None
             if self._stop_event.is_set():
-                self._emit_status("Анти-АФК остановлен.")
+                self._emit_status(tr("afk.worker_stopped"))
             if self.on_finished is not None:
                 self.on_finished()

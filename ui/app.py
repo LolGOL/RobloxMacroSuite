@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
 from backend.qt_bridge import BackendController
 from core.i18n import language_changed, tr
 from core.paths import resource_path
-from core.player import UIPI_BLOCKED_MESSAGE
 from core.version import APP_VERSION
 from ui.tabs.afk_tab import AntiAfkTab
 from ui.tabs.macro_tab import MacroTab

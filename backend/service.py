@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
 import logging
+import math
 from pathlib import Path
 import threading
 import time
@@ -35,10 +36,20 @@ from core.profile_manager import ProfileManager
 from core.recorder import MacroRecorder
 from core.roblox_detector import RobloxState
 from backend import autostart
-from backend.hotkeys import GlobalHotkeyService, extract_base_key, normalize_hotkey
+from backend.hotkeys import GlobalHotkeyService, normalize_hotkey
 from backend.reconnect_watchdog import ReconnectWatchdog
 
 AFK_KICK_LIMIT_SEC = 20 * 60
+
+DEFAULT_MACRO_SETTINGS: dict[str, Any] = {
+    "loops": 1,
+    "infinite": False,
+    "speed": 1.0,
+    "randomize_timing": True,
+    "record_mouse_move": True,
+    "relative_mouse_mode": False,
+    "smooth_mouse": False,
+}
 
 AFK_MODE_LABELS: dict[str, str] = {
     AFK_MODE_RANDOM: "Случайная",
@@ -81,21 +92,6 @@ AFK_PRESETS: list[tuple[str, dict[str, Any]]] = [
     ),
 ]
 
-STEP_TYPE_LABELS: dict[str, str] = {
-    "key_down": "Клавиша ↓",
-    "key_up": "Клавиша ↑",
-    "mouse_move": "Движение",
-    "mouse_move_rel": "Движ. (отн.)",
-    "mouse_down": "Клик ↓",
-    "mouse_up": "Клик ↑",
-    "mouse_scroll": "Прокрутка",
-    "wait": "Пауза",
-    "wait_pixel": "Пиксель",
-    "click_image": "Клик (карт.)",
-    "wait_image": "Ждать карт.",
-}
-
-
 def get_afk_mode_label(mode: str) -> str:
     """Return localized display label for an Anti-AFK mode."""
     keys = {
@@ -136,20 +132,37 @@ _MODIFIER_VARIANTS: dict[str, set[str]] = {
 }
 
 
+def _safe_float(val: Any, default: float) -> float:
+    try:
+        num = float(val)
+        return num if math.isfinite(num) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int) -> int:
+    try:
+        return int(float(val))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 def _format_window_rel_coords(step: dict[str, Any]) -> str:
-    rx = float(step.get("rel_x", 0.0)) * 100.0
-    ry = float(step.get("rel_y", 0.0)) * 100.0
+    rx = _safe_float(step.get("rel_x"), 0.0) * 100.0
+    ry = _safe_float(step.get("rel_y"), 0.0) * 100.0
     return f"{rx:.1f}%, {ry:.1f}% {tr('step.coord_win_tag')}"
 
 
 def format_step_params(step: dict[str, Any]) -> str:
     """Format macro step parameters into a compact readable string."""
+    if not isinstance(step, dict):
+        return str(step)
     stype = step.get("type", "")
     is_win_rel = roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL
     if stype in ("key_down", "key_up"):
-        key = str(step.get("key", "?")).upper()
-        scan = step.get("scan_code", 0)
-        return f"{key} (0x{int(scan):02X})"
+        key = str(step.get("key") or "?").upper()
+        scan = _safe_int(step.get("scan_code"), 0)
+        return f"{key} (0x{scan:02X})"
     if stype == "mouse_move":
         if is_win_rel:
             return _format_window_rel_coords(step)
@@ -157,7 +170,7 @@ def format_step_params(step: dict[str, Any]) -> str:
     if stype == "mouse_move_rel":
         return f"dX={step.get('dx', 0)}, dY={step.get('dy', 0)}"
     if stype in ("mouse_down", "mouse_up"):
-        btn = str(step.get("button", "left")).upper()
+        btn = str(step.get("button") or "left").upper()
         if is_win_rel:
             return f"{btn} ({_format_window_rel_coords(step)})"
         if step.get("x") is None or step.get("y") is None:
@@ -170,12 +183,16 @@ def format_step_params(step: dict[str, Any]) -> str:
         return base
     if stype == "wait":
         unit = tr("afk.sec_suffix").strip()
-        return f"{float(step.get('delay', 0.0)):.3f} {unit}"
+        return f"{_safe_float(step.get('delay'), 0.0):.3f} {unit}"
     if stype == "wait_pixel":
-        rgb = step.get("rgb") or (0, 0, 0)
-        cond = "≠" if str(step.get("condition", "match")).lower() == "mismatch" else "="
-        tol = int(step.get("tolerance", 15))
-        tout = float(step.get("timeout_sec", 10.0))
+        raw_rgb = step.get("rgb")
+        if isinstance(raw_rgb, (list, tuple)) and len(raw_rgb) >= 3:
+            rgb = (_safe_int(raw_rgb[0], 0), _safe_int(raw_rgb[1], 0), _safe_int(raw_rgb[2], 0))
+        else:
+            rgb = (0, 0, 0)
+        cond = "≠" if str(step.get("condition") or "match").lower() == "mismatch" else "="
+        tol = _safe_int(step.get("tolerance"), 15)
+        tout = _safe_float(step.get("timeout_sec"), 10.0)
         unit = tr("afk.sec_suffix").strip()
         coords = (
             _format_window_rel_coords(step)
@@ -184,11 +201,14 @@ def format_step_params(step: dict[str, Any]) -> str:
         )
         return f"({coords}) RGB({rgb[0]},{rgb[1]},{rgb[2]}) {cond}±{tol} [{tout:g}{unit}]"
     if stype in ("click_image", "wait_image"):
-        raw_size = step.get("template_size") or [0, 0]
-        w = int(raw_size[0]) if len(raw_size) >= 1 else 0
-        h = int(raw_size[1]) if len(raw_size) >= 2 else 0
-        thr_pct = int(round(float(step.get("threshold", 0.85)) * 100.0))
-        tout = float(step.get("timeout_sec", 10.0))
+        raw_size = step.get("template_size")
+        if isinstance(raw_size, (list, tuple)):
+            w = _safe_int(raw_size[0], 0) if len(raw_size) >= 1 else 0
+            h = _safe_int(raw_size[1], 0) if len(raw_size) >= 2 else 0
+        else:
+            w, h = 0, 0
+        thr_pct = int(round(_safe_float(step.get("threshold"), 0.85) * 100.0))
+        tout = _safe_float(step.get("timeout_sec"), 10.0)
         details = f"≥{thr_pct}%, {tout:g}s"
         if stype == "click_image" and bool(step.get("fast_mode", False)):
             details += ", Fast"
@@ -203,13 +223,18 @@ def format_step_params(step: dict[str, Any]) -> str:
 
 def format_step_tooltip(step: dict[str, Any]) -> str:
     """Return descriptive tooltip showing coordinate mode and fallback/screen coordinates."""
+    if not isinstance(step, dict):
+        return ""
     stype = step.get("type", "")
     if stype in ("click_image", "wait_image"):
-        raw_size = step.get("template_size") or [0, 0]
-        w = int(raw_size[0]) if len(raw_size) >= 1 else 0
-        h = int(raw_size[1]) if len(raw_size) >= 2 else 0
-        thr_pct = int(round(float(step.get("threshold", 0.85)) * 100.0))
-        tout = float(step.get("timeout_sec", 10.0))
+        raw_size = step.get("template_size")
+        if isinstance(raw_size, (list, tuple)):
+            w = _safe_int(raw_size[0], 0) if len(raw_size) >= 1 else 0
+            h = _safe_int(raw_size[1], 0) if len(raw_size) >= 2 else 0
+        else:
+            w, h = 0, 0
+        thr_pct = int(round(_safe_float(step.get("threshold"), 0.85) * 100.0))
+        tout = _safe_float(step.get("timeout_sec"), 10.0)
         tip = tr("step.image_tip", w=w, h=h, thr=thr_pct, timeout=tout)
         if stype == "click_image":
             if bool(step.get("fast_mode", False)):
@@ -222,8 +247,8 @@ def format_step_tooltip(step: dict[str, Any]) -> str:
     if stype not in ("mouse_move", "mouse_down", "mouse_up", "mouse_scroll", "wait_pixel"):
         return ""
     if roblox_detector.get_step_coord_mode(step) == roblox_detector.COORD_MODE_WINDOW_REL:
-        rx = float(step.get("rel_x", 0.0)) * 100.0
-        ry = float(step.get("rel_y", 0.0)) * 100.0
+        rx = _safe_float(step.get("rel_x"), 0.0) * 100.0
+        ry = _safe_float(step.get("rel_y"), 0.0) * 100.0
         fx = step.get("x")
         fy = step.get("y")
         return tr(
@@ -280,15 +305,7 @@ class MacroSuiteService:
 
         self.current_profile_name: str | None = None
         self.steps: list[dict[str, Any]] = []
-        self.macro_settings: dict[str, Any] = {
-            "loops": 1,
-            "infinite": False,
-            "speed": 1.0,
-            "randomize_timing": True,
-            "record_mouse_move": True,
-            "relative_mouse_mode": False,
-            "smooth_mouse": False,
-        }
+        self.macro_settings: dict[str, Any] = dict(DEFAULT_MACRO_SETTINGS)
         self._state_lock = threading.RLock()
         self._is_dirty: bool = False
         self._state_revision: int = 0
@@ -297,6 +314,8 @@ class MacroSuiteService:
         self._last_uipi_emit_ts: float = 0.0
         self._wd_resume_macro: bool = False
         self._wd_resume_afk: bool = False
+        self._wd_cancelled_by_user: bool = False
+        self._shutting_down: bool = False
 
         self.recorder = MacroRecorder(
             ignored_keys=self._ignored_keys_from_hotkeys(),
@@ -475,9 +494,13 @@ class MacroSuiteService:
         self.hotkey_service.resume()
 
     def shutdown(self) -> None:
+        with self._state_lock:
+            self._shutting_down = True
+            self._wd_resume_macro = False
+            self._wd_resume_afk = False
         win_input.set_input_blocked_callback(None)
         if self.recorder.is_recording:
-            self.stop_recording()
+            self.recorder.stop()
         self.watchdog.stop(wait=True, timeout=1.5)
         self.autoclicker.stop(wait=True, timeout=1.5)
         self.player.stop(wait=True, timeout=1.5)
@@ -548,35 +571,52 @@ class MacroSuiteService:
             return None
         preferred = self.app_config.get("last_profile")
         target = preferred if preferred in names else names[0]
-        self.load_profile(target)
-        return target
+        try:
+            self.load_profile(target)
+            return target
+        except Exception as exc:
+            logger.warning("Failed to load initial profile '%s': %s", target, exc)
+            with self._state_lock:
+                self.current_profile_name = None
+                self.steps = []
+                self.macro_settings = dict(DEFAULT_MACRO_SETTINGS)
+                self._is_dirty = False
+            self._emit_toast(f"{target}: {exc}", "warning")
+            return None
 
     def load_profile(self, name: str) -> dict[str, Any]:
         if self.is_recording or self.is_playing:
             raise RuntimeError(tr("svc.stop_before_profile"))
         data = self.profile_manager.load_profile(name)
-        self.current_profile_name = data["name"]
-        self.steps = list(data.get("steps") or [])
         settings = data.get("settings") or {}
+        if not isinstance(settings, dict):
+            settings = {}
+        next_settings = dict(DEFAULT_MACRO_SETTINGS)
         if "loops" in settings:
-            self.macro_settings["loops"] = max(1, int(settings["loops"]))
+            next_settings["loops"] = max(1, _safe_int(settings["loops"], 1))
         if "infinite" in settings:
-            self.macro_settings["infinite"] = bool(settings["infinite"])
+            next_settings["infinite"] = bool(settings["infinite"])
         if "speed" in settings:
-            self.macro_settings["speed"] = max(0.1, float(settings["speed"]))
+            next_settings["speed"] = max(0.1, _safe_float(settings["speed"], 1.0))
         if "randomize_timing" in settings:
-            self.macro_settings["randomize_timing"] = bool(settings["randomize_timing"])
+            next_settings["randomize_timing"] = bool(settings["randomize_timing"])
         if "record_mouse_move" in settings:
-            self.macro_settings["record_mouse_move"] = bool(settings["record_mouse_move"])
+            next_settings["record_mouse_move"] = bool(settings["record_mouse_move"])
         if "relative_mouse_mode" in settings:
-            self.macro_settings["relative_mouse_mode"] = bool(settings["relative_mouse_mode"])
-        self.macro_settings["smooth_mouse"] = bool(settings.get("smooth_mouse", False))
+            next_settings["relative_mouse_mode"] = bool(settings["relative_mouse_mode"])
+        next_settings["smooth_mouse"] = bool(settings.get("smooth_mouse", False))
 
-        self._is_dirty = False
-        self._state_revision += 1
-        self.app_config["last_profile"] = self.current_profile_name
-        self.config_manager.save_app(self.app_config)
-        self._emit_status(tr("svc.profile_loaded", name=self.current_profile_name, count=len(self.steps)))
+        with self._state_lock:
+            self.current_profile_name = data["name"]
+            self.steps = list(data.get("steps") or [])
+            self.macro_settings = next_settings
+            self._is_dirty = False
+            self._state_revision += 1
+            self.app_config["last_profile"] = self.current_profile_name
+            self.config_manager.save_app(self.app_config)
+            loaded_name = self.current_profile_name
+            loaded_count = len(self.steps)
+        self._emit_status(tr("svc.profile_loaded", name=loaded_name, count=loaded_count))
         self._emit_state_changed()
         return data
 
@@ -659,15 +699,21 @@ class MacroSuiteService:
             raise RuntimeError(tr("svc.stop_before_import"))
         src = Path(source_path)
         raw = json.loads(src.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
+        if isinstance(raw, list):
+            steps_raw = raw
+            settings_raw: dict[str, Any] = {}
+            raw_name = ""
+        elif isinstance(raw, dict):
+            steps_raw = raw.get("steps")
+            if not isinstance(steps_raw, list):
+                raise ValueError(tr("svc.missing_steps"))
+            settings_raw = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
+            raw_name = str(raw.get("name") or "")
+        else:
             raise ValueError(tr("svc.invalid_profile_fmt"))
-        steps_raw = raw.get("steps")
-        if not isinstance(steps_raw, list):
-            raise ValueError(tr("svc.missing_steps"))
-        steps = [dict(s) for s in steps_raw if isinstance(s, dict) and s.get("type")]
-        settings_raw = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
+        steps = [ProfileManager.sanitize_step(s) for s in steps_raw if isinstance(s, dict) and s.get("type")]
 
-        base_name = target_name or str(raw.get("name") or src.stem or "imported").strip()
+        base_name = target_name or str(raw_name or src.stem or "imported").strip()
         safe = self.profile_manager.sanitize_name(base_name)
         candidate = safe
         suffix = 2
@@ -991,7 +1037,7 @@ class MacroSuiteService:
 
     def stop_playback(self) -> None:
         if self.player.is_playing:
-            self.player.stop()
+            self.player.stop(wait=True, timeout=0.6)
 
     # ---- Anti-AFK config & execution ----
     def update_afk_config(self, partial: dict[str, Any]) -> dict[str, Any]:
@@ -1011,7 +1057,7 @@ class MacroSuiteService:
 
     def toggle_anti_afk(self) -> bool:
         if self.anti_afk.is_running:
-            self.anti_afk.stop()
+            self.anti_afk.stop(wait=True, timeout=0.6)
             self._emit_state_changed()
             return False
 
@@ -1044,14 +1090,15 @@ class MacroSuiteService:
         with self._state_lock:
             self._wd_resume_macro = False
             self._wd_resume_afk = False
+            self._wd_cancelled_by_user = True
         if self.recorder.is_recording:
             self.stop_recording()
         if self.player.is_playing:
-            self.player.stop()
+            self.player.stop(wait=True, timeout=0.6)
         if self.anti_afk.is_running:
-            self.anti_afk.stop()
+            self.anti_afk.stop(wait=True, timeout=0.6)
         if self.autoclicker.is_running:
-            self.autoclicker.stop()
+            self.autoclicker.stop(wait=True, timeout=0.6)
         if was_running:
             self._emit_status(tr("svc.stopped"))
             self._emit_state_changed()
@@ -1086,7 +1133,7 @@ class MacroSuiteService:
 
     def stop_autoclicker(self) -> None:
         if self.autoclicker.is_running:
-            self.autoclicker.stop()
+            self.autoclicker.stop(wait=True, timeout=0.6)
             self._emit_state_changed()
 
     def toggle_autoclicker(self) -> bool:
@@ -1116,6 +1163,9 @@ class MacroSuiteService:
 
     def _handle_watchdog_before_relaunch(self) -> None:
         with self._state_lock:
+            if self._shutting_down:
+                return
+            self._wd_cancelled_by_user = False
             self._wd_resume_macro = self._wd_resume_macro or self.player.is_playing
             self._wd_resume_afk = self._wd_resume_afk or self.anti_afk.is_running
         if self.player.is_playing:
@@ -1127,6 +1177,10 @@ class MacroSuiteService:
 
     def _handle_watchdog_reconnected(self) -> None:
         with self._state_lock:
+            if self._shutting_down or self._wd_cancelled_by_user:
+                self._wd_resume_macro = False
+                self._wd_resume_afk = False
+                return
             self._last_roblox_action_ts = time.monotonic()
             cfg = dict(self.reconnect_config)
             cur_profile = self.current_profile_name
@@ -1149,5 +1203,7 @@ class MacroSuiteService:
                     self.load_profile(str(prof))
                 except Exception as exc:
                     logger.warning("Watchdog failed to load profile %s: %s", prof, exc)
-            if self.steps and not self.player.is_playing:
+            with self._state_lock:
+                has_steps = bool(self.steps)
+            if has_steps and not self.player.is_playing and not self._shutting_down:
                 self.start_playback()

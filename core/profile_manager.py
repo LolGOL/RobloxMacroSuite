@@ -3,15 +3,58 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
+from core import vision
 from core.paths import get_app_dir
-from core.roblox_detector import COORD_MODE_SCREEN_ABS, COORD_MODE_WINDOW_REL, get_step_coord_mode
+from core.roblox_detector import get_step_coord_mode
 
+logger = logging.getLogger(__name__)
 _INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _safe_float(val: Any, default: float) -> float:
+    try:
+        num = float(val)
+        return num if math.isfinite(num) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int) -> int:
+    try:
+        if isinstance(val, bool):
+            return int(val)
+        return int(float(val))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _safe_opt_int(val: Any) -> int | None:
+    if val is None:
+        return None
+    try:
+        if isinstance(val, bool):
+            return int(val)
+        return int(float(val))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _safe_opt_float(val: Any) -> float | None:
+    if val is None:
+        return None
+    try:
+        num = float(val)
+        return num if math.isfinite(num) else None
+    except (TypeError, ValueError):
+        return None
 
 
 class ProfileManager:
@@ -54,7 +97,70 @@ class ProfileManager:
     def sanitize_step(step: dict[str, Any]) -> dict[str, Any]:
         """Normalize optional step fields while preserving backward compatibility for legacy steps."""
         clean = dict(step)
-        if clean.get("type") == "click_image":
+        stype = str(clean.get("type") or "").strip()
+        if stype:
+            clean["type"] = stype
+
+        if "delay" in clean:
+            clean["delay"] = max(0.0, _safe_float(clean["delay"], 0.0))
+        if "x" in clean:
+            clean["x"] = _safe_opt_int(clean["x"])
+        if "y" in clean:
+            clean["y"] = _safe_opt_int(clean["y"])
+        if "rel_x" in clean:
+            clean["rel_x"] = _safe_opt_float(clean["rel_x"])
+        if "rel_y" in clean:
+            clean["rel_y"] = _safe_opt_float(clean["rel_y"])
+        if "dx" in clean:
+            clean["dx"] = _safe_int(clean["dx"], 0)
+        if "dy" in clean:
+            clean["dy"] = _safe_int(clean["dy"], 0)
+        if "scan_code" in clean:
+            clean["scan_code"] = max(0, _safe_int(clean["scan_code"], 0))
+        if "vk" in clean:
+            clean["vk"] = _safe_opt_int(clean["vk"])
+        if "threshold" in clean:
+            clean["threshold"] = max(0.5, min(1.0, _safe_float(clean["threshold"], vision.DEFAULT_MATCH_THRESHOLD)))
+        if "timeout_sec" in clean:
+            clean["timeout_sec"] = max(0.0, _safe_float(clean["timeout_sec"], 10.0))
+        if "tolerance" in clean:
+            clean["tolerance"] = max(0, min(50, _safe_int(clean["tolerance"], 15)))
+        if "rgb" in clean:
+            raw_rgb = clean["rgb"]
+            if isinstance(raw_rgb, (list, tuple)) and len(raw_rgb) >= 3:
+                clean["rgb"] = [
+                    max(0, min(255, _safe_int(raw_rgb[0], 0))),
+                    max(0, min(255, _safe_int(raw_rgb[1], 0))),
+                    max(0, min(255, _safe_int(raw_rgb[2], 0))),
+                ]
+            else:
+                clean["rgb"] = [255, 255, 255]
+        if "template_size" in clean:
+            raw_size = clean["template_size"]
+            if isinstance(raw_size, (list, tuple)) and len(raw_size) >= 2:
+                clean["template_size"] = [
+                    max(0, _safe_int(raw_size[0], 0)),
+                    max(0, _safe_int(raw_size[1], 0)),
+                ]
+            else:
+                clean["template_size"] = [0, 0]
+        if "template_b64" in clean:
+            raw_b64 = clean["template_b64"]
+            if not isinstance(raw_b64, str):
+                logger.warning("Step '%s' has non-string template_b64; clearing", stype)
+                clean["template_b64"] = ""
+            else:
+                trimmed = raw_b64.strip()
+                if trimmed:
+                    try:
+                        vision.validate_template_b64(trimmed)
+                    except ValueError as exc:
+                        logger.warning("Step '%s' has invalid/oversized template_b64 (%s); clearing", stype, exc)
+                        clean["template_b64"] = ""
+                        if "template_size" in clean:
+                            clean["template_size"] = [0, 0]
+
+        if stype == "click_image":
             if "fast_mode" in clean:
                 clean["fast_mode"] = bool(clean["fast_mode"])
             if "action_type" in clean:
@@ -65,19 +171,34 @@ class ProfileManager:
         return clean
 
     @classmethod
-    def _sanitize_steps(cls, steps: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-        return [cls.sanitize_step(s) if isinstance(s, dict) else s for s in (steps or [])]
+    def _sanitize_steps(cls, steps: Any) -> list[dict[str, Any]]:
+        if not isinstance(steps, list):
+            return []
+        result: list[dict[str, Any]] = []
+        for item in steps:
+            if not isinstance(item, dict) or not item.get("type"):
+                continue
+            result.append(cls.sanitize_step(item))
+        return result
 
     @staticmethod
     def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(f"{path.suffix}.tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp_path, path)
+        fd, tmp_name = tempfile.mkstemp(prefix=f"{path.stem}_", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(payload, indent=2, ensure_ascii=False))
+            os.replace(tmp_path, path)
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
     @staticmethod
-    def _sanitize_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
-        settings = dict(raw or {})
+    def _sanitize_settings(raw: Any) -> dict[str, Any]:
+        if not isinstance(raw, dict):
+            return {}
+        settings = dict(raw)
         if "smooth_mouse" in settings:
             settings["smooth_mouse"] = bool(settings["smooth_mouse"])
         return settings
@@ -113,9 +234,10 @@ class ProfileManager:
             }
         if not isinstance(raw, dict):
             raise ValueError("Некорректный формат файла профиля.")
+        version = _safe_int(raw.get("version", 1), 1)
         return {
             "name": str(raw.get("name") or self.sanitize_name(name)),
-            "version": int(raw.get("version", 1)),
+            "version": version,
             "settings": self._sanitize_settings(raw.get("settings")),
             "steps": self._sanitize_steps(raw.get("steps")),
         }

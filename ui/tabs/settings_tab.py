@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
@@ -27,6 +29,8 @@ from core.updater import (
 from core.version import APP_VERSION, GITHUB_REPO
 from ui.theme import TOKENS, make_mono_font
 from ui.widgets import AnimatedToggleSwitch, HotkeyBadgeButton, PanelSection
+
+logger = logging.getLogger(__name__)
 
 
 class SettingsTab(QWidget):
@@ -194,7 +198,7 @@ class SettingsTab(QWidget):
 
         app_dir_str = str(get_app_dir())
         self._app_dir_str = app_dir_str
-        self.path_btn = QPushButton(tr("set.data_btn", path=app_dir_str), sys_sec)
+        self.path_btn = QPushButton("", sys_sec)
         self.path_btn.setFlat(True)
         self.path_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.path_btn.setFont(make_mono_font(8))
@@ -205,6 +209,7 @@ class SettingsTab(QWidget):
         self.path_btn.setToolTip(tr("set.data_tip", path=app_dir_str))
         self.path_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.path_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(app_dir_str)))
+        self._refresh_path_btn_text()
         sys_lay.addWidget(self.path_btn)
 
         root.addWidget(sys_sec)
@@ -212,8 +217,8 @@ class SettingsTab(QWidget):
         # 4. About & updates band
         about_sec = PanelSection(self)
         about_lay = QVBoxLayout(about_sec)
-        about_lay.setContentsMargins(10, 6, 10, 6)
-        about_lay.setSpacing(5)
+        about_lay.setContentsMargins(10, 5, 10, 5)
+        about_lay.setSpacing(4)
 
         about_hdr = QHBoxLayout()
         about_hdr.setSpacing(6)
@@ -231,6 +236,7 @@ class SettingsTab(QWidget):
         upd_row.setSpacing(6)
         self.update_status_lbl = QLabel(tr("set.upd_idle"), about_sec)
         self.update_status_lbl.setObjectName("mutedLabel")
+        self.update_status_lbl.setWordWrap(True)
         self.update_status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         upd_row.addWidget(self.update_status_lbl, 1)
 
@@ -296,6 +302,11 @@ class SettingsTab(QWidget):
         self._toggle_rows.append((lbl, sw, label_key, tooltip_key))
         return sw
 
+    def _refresh_path_btn_text(self) -> None:
+        full_text = tr("set.data_btn", path=self._app_dir_str)
+        elided = self.path_btn.fontMetrics().elidedText(full_text, Qt.TextElideMode.ElideMiddle, 344)
+        self.path_btn.setText(elided)
+
     def retranslate_ui(self, _lang: str | None = None) -> None:
         self._hk_title.setText(tr("set.hk_title"))
         self._reset_btn.setText(tr("set.hk_reset"))
@@ -313,7 +324,7 @@ class SettingsTab(QWidget):
         self._lang_lbl.setToolTip(tr("set.language_tip"))
         self.btn_lang_ru.setToolTip(tr("set.language_tip"))
         self.btn_lang_en.setToolTip(tr("set.language_tip"))
-        self.path_btn.setText(tr("set.data_btn", path=self._app_dir_str))
+        self._refresh_path_btn_text()
         self.path_btn.setToolTip(tr("set.data_tip", path=self._app_dir_str))
         self._about_title.setText(tr("set.about_title"))
         self.version_badge.setToolTip(tr("set.version_tip", repo=GITHUB_REPO))
@@ -436,17 +447,19 @@ class SettingsTab(QWidget):
         if self._download_worker is not None and self._download_worker.isRunning():
             return
 
+        self._last_update_info = None
         self._update_state = "checking"
         self._last_update_error = ""
         self.check_update_btn.setEnabled(False)
         self._install_row_widget.hide()
         self._refresh_update_status_text()
 
-        worker = UpdateCheckWorker(parent=self)
+        worker = UpdateCheckWorker(parent=None)
         worker.update_available.connect(self._on_update_available)
         worker.up_to_date.connect(self._on_up_to_date)
         worker.check_failed.connect(self._on_check_failed)
         worker.finished.connect(self._on_check_worker_finished)
+        worker.finished.connect(worker.deleteLater)
         self._check_worker = worker
         worker.start()
 
@@ -467,6 +480,7 @@ class SettingsTab(QWidget):
         self._refresh_update_status_text()
 
     def _on_check_failed(self, err: str) -> None:
+        self._last_update_info = None
         self._last_update_error = err
         self._update_state = "error"
         self._install_row_widget.hide()
@@ -474,9 +488,7 @@ class SettingsTab(QWidget):
 
     def _on_check_worker_finished(self) -> None:
         self.check_update_btn.setEnabled(True)
-        if self._check_worker is not None:
-            self._check_worker.deleteLater()
-            self._check_worker = None
+        self._check_worker = None
 
     def download_and_install_update(self) -> None:
         info = self._last_update_info
@@ -502,12 +514,13 @@ class SettingsTab(QWidget):
         worker = UpdateDownloadWorker(
             download_url=info.download_url,
             expected_size=info.asset_size,
-            parent=self,
+            parent=None,
         )
         worker.progress_changed.connect(self._on_download_progress)
         worker.download_finished.connect(self._on_download_finished)
         worker.download_failed.connect(self._on_download_failed)
         worker.finished.connect(self._on_download_worker_finished)
+        worker.finished.connect(worker.deleteLater)
         self._download_worker = worker
         worker.start()
 
@@ -517,7 +530,13 @@ class SettingsTab(QWidget):
         self._refresh_update_status_text()
 
     def _on_download_finished(self, staged_path: str) -> None:
-        if apply_windows_update_and_restart(staged_path):
+        try:
+            applied = apply_windows_update_and_restart(staged_path)
+        except Exception as exc:
+            logger.exception("Failed to stage Windows update restart: %s", exc)
+            self._on_download_failed(str(exc) or type(exc).__name__)
+            return
+        if applied:
             self._update_state = "restarting"
             self._refresh_update_status_text()
             self.controller.toastRequested.emit(tr("set.upd_restarting"), "success")
@@ -537,12 +556,20 @@ class SettingsTab(QWidget):
 
     def _on_download_worker_finished(self) -> None:
         self.check_update_btn.setEnabled(True)
-        if self._download_worker is not None:
-            self._download_worker.deleteLater()
-            self._download_worker = None
+        self._download_worker = None
 
     def shutdown_workers(self) -> None:
         for worker in (self._check_worker, self._download_worker):
-            if worker is not None and worker.isRunning():
-                worker.requestInterruption()
+            if worker is None:
+                continue
+            for sig in (worker.finished,):
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
+            worker.finished.connect(worker.deleteLater)
+            if worker.isRunning():
+                worker.cancel()
                 worker.wait(1500)
+        self._check_worker = None
+        self._download_worker = None

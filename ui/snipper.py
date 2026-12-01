@@ -24,8 +24,8 @@ from ui.theme import TOKENS, make_mono_font, make_ui_font
 logger = logging.getLogger(__name__)
 
 
-def capture_virtual_desktop_qimage() -> tuple[QImage, QRect]:
-    """Capture the entire virtual desktop via mss as (QImage, physical_virtual_rect)."""
+def _capture_virtual_desktop_with_monitors() -> tuple[QImage, QRect, list[QRect]]:
+    """Capture the virtual desktop as (QImage, physical_virtual_rect, per_monitor_physical_rects)."""
     try:
         sct = pixel_trigger._get_sct()
         mon = sct.monitors[0]
@@ -35,15 +35,104 @@ def capture_virtual_desktop_qimage() -> tuple[QImage, QRect]:
         height = max(1, int(mon["height"]))
         rgb_arr, _ = vision.capture_region_rgb((left, top, left + width, top + height))
         qimg = vision.rgb_array_to_qimage(rgb_arr)
-        return qimg, QRect(left, top, width, height)
+        per_mon = [
+            QRect(int(m["left"]), int(m["top"]), max(1, int(m["width"])), max(1, int(m["height"])))
+            for m in sct.monitors[1:]
+        ]
+        return qimg, QRect(left, top, width, height), per_mon
     except Exception as exc:
         logger.warning("mss virtual desktop capture failed, falling back to Qt grabWindow: %s", exc)
-        screen = QGuiApplication.primaryScreen()
-        if screen is None:
-            raise RuntimeError("No screen available for region capture") from exc
-        geom = screen.virtualGeometry()
-        pixmap = screen.grabWindow(0, geom.x(), geom.y(), geom.width(), geom.height())
-        return pixmap.toImage(), geom
+        screens = QGuiApplication.screens()
+        if not screens:
+            primary = QGuiApplication.primaryScreen()
+            if primary is None:
+                raise RuntimeError("No screen available for region capture") from exc
+            screens = [primary]
+
+        screen_captures: list[tuple[QRect, QImage]] = []
+        min_x: int | None = None
+        min_y: int | None = None
+        max_x: int | None = None
+        max_y: int | None = None
+        for scr in screens:
+            geom = scr.geometry()
+            dpr = float(scr.devicePixelRatio() or 1.0)
+            pw = max(1, int(round(geom.width() * dpr)))
+            ph = max(1, int(round(geom.height() * dpr)))
+            px = int(round(geom.x() * dpr))
+            py = int(round(geom.y() * dpr))
+            pix = scr.grabWindow(0)
+            s_img = pix.toImage()
+            if not s_img.isNull():
+                pw = s_img.width()
+                ph = s_img.height()
+            rect = QRect(px, py, pw, ph)
+            screen_captures.append((rect, s_img))
+            min_x = px if min_x is None else min(min_x, px)
+            min_y = py if min_y is None else min(min_y, py)
+            max_x = px + pw if max_x is None else max(max_x, px + pw)
+            max_y = py + ph if max_y is None else max(max_y, py + ph)
+
+        assert min_x is not None and min_y is not None and max_x is not None and max_y is not None
+        total_rect = QRect(min_x, min_y, max(1, max_x - min_x), max(1, max_y - min_y))
+        canvas = QImage(total_rect.size(), QImage.Format.Format_RGB888)
+        canvas.fill(QColor(TOKENS.surface_chassis))
+        painter = QPainter(canvas)
+        try:
+            for rect, s_img in screen_captures:
+                if not s_img.isNull():
+                    painter.drawImage(rect.topLeft() - total_rect.topLeft(), s_img)
+        finally:
+            painter.end()
+        return canvas, total_rect, [rect for rect, _ in screen_captures]
+    finally:
+        pixel_trigger.close_thread_sct()
+
+
+def capture_virtual_desktop_qimage() -> tuple[QImage, QRect]:
+    """Capture the entire virtual desktop via mss as (QImage, physical_virtual_rect)."""
+    qimg, phys_rect, _ = _capture_virtual_desktop_with_monitors()
+    return qimg, phys_rect
+
+
+def _build_screen_segments(
+    screens: list[Any],
+    virtual_rect: QRect,
+    phys_rect: QRect,
+    mon_phys_rects: list[QRect],
+) -> list[tuple[QRect, QRect]]:
+    """Pair Qt logical QScreens with physical mss monitor rects for mixed-DPI multi-monitor."""
+    if len(screens) <= 1 or len(mon_phys_rects) != len(screens):
+        return []
+
+    ordered_screens = sorted(
+        screens,
+        key=lambda s: (s.geometry().center().x(), s.geometry().center().y()),
+    )
+    remaining = list(mon_phys_rects)
+    segments: list[tuple[QRect, QRect]] = []
+    for scr in ordered_screens:
+        lrect = scr.geometry()
+        dpr = float(scr.devicePixelRatio() or 1.0)
+        exp_w = max(1, int(round(lrect.width() * dpr)))
+        exp_h = max(1, int(round(lrect.height() * dpr)))
+        best_idx = 0
+        best_score: tuple[int, int] | None = None
+        for idx, mrect in enumerate(remaining):
+            size_diff = abs(mrect.width() - exp_w) + abs(mrect.height() - exp_h)
+            pos_diff = abs(mrect.center().x() - int(round(lrect.center().x() * dpr))) + abs(
+                mrect.center().y() - int(round(lrect.center().y() * dpr))
+            )
+            score = (size_diff, pos_diff)
+            if best_score is None or score < best_score:
+                best_score = score
+                best_idx = idx
+        matched_phys = remaining.pop(best_idx)
+        w_sub = lrect.translated(-virtual_rect.topLeft())
+        img_sub = matched_phys.translated(-phys_rect.topLeft())
+        if w_sub.width() > 0 and w_sub.height() > 0 and img_sub.width() > 0 and img_sub.height() > 0:
+            segments.append((w_sub, img_sub))
+    return segments
 
 
 class RegionSnipperOverlay(QWidget):
@@ -71,6 +160,8 @@ class RegionSnipperOverlay(QWidget):
         self._frozen_image = QImage()
         self._frozen_pixmap = QPixmap()
         self._virtual_rect = QRect()
+        self._phys_rect = QRect()
+        self._screen_segments: list[tuple[QRect, QRect]] = []
         self._dragging = False
         self._origin = QPoint()
         self._current = QPoint()
@@ -79,19 +170,27 @@ class RegionSnipperOverlay(QWidget):
 
     def start_snipping(self, frozen_image: QImage | None = None) -> None:
         """Freeze the current screen and show the fullscreen selection overlay."""
+        self._screen_segments = []
         if frozen_image is not None and not frozen_image.isNull():
             self._frozen_image = frozen_image.copy()
             screen = QGuiApplication.primaryScreen()
             self._virtual_rect = screen.geometry() if screen is not None else QRect(0, 0, frozen_image.width(), frozen_image.height())
+            self._phys_rect = self._frozen_image.rect()
         else:
-            self._frozen_image, _phys_rect = capture_virtual_desktop_qimage()
+            self._frozen_image, self._phys_rect, mon_rects = _capture_virtual_desktop_with_monitors()
             app = QApplication.instance()
             screens = app.screens() if app is not None else []
             if screens:
-                vgeom = screens[0].virtualGeometry()
+                vgeom = screens[0].geometry()
                 for scr in screens[1:]:
-                    vgeom = vgeom.united(scr.virtualGeometry())
+                    vgeom = vgeom.united(scr.geometry())
                 self._virtual_rect = vgeom
+                self._screen_segments = _build_screen_segments(
+                    screens,
+                    self._virtual_rect,
+                    self._phys_rect,
+                    mon_rects,
+                )
             else:
                 self._virtual_rect = QRect(0, 0, self._frozen_image.width(), self._frozen_image.height())
 
@@ -112,6 +211,9 @@ class RegionSnipperOverlay(QWidget):
         """Hide and reset snipper state."""
         self._dragging = False
         self._warning_text = ""
+        self._screen_segments = []
+        self._frozen_image = QImage()
+        self._frozen_pixmap = QPixmap()
         self.hide()
 
     def _selection_widget_rect(self) -> QRect:
@@ -122,6 +224,31 @@ class RegionSnipperOverlay(QWidget):
     def _widget_rect_to_image_rect(self, widget_rect: QRect) -> QRect:
         if self._frozen_image.isNull() or self.width() <= 0 or self.height() <= 0:
             return QRect()
+
+        if self._screen_segments:
+            best_seg: tuple[QRect, QRect] | None = None
+            best_area = -1
+            for w_sub, img_sub in self._screen_segments:
+                inter = widget_rect.intersected(w_sub)
+                area = inter.width() * inter.height() if inter.isValid() else 0
+                if area > best_area:
+                    best_area = area
+                    best_seg = (w_sub, img_sub)
+            if best_seg is not None and best_area > 0:
+                w_sub, img_sub = best_seg
+                clipped = widget_rect.intersected(w_sub)
+                sx = float(img_sub.width()) / float(w_sub.width())
+                sy = float(img_sub.height()) / float(w_sub.height())
+                x = img_sub.x() + int(round((clipped.x() - w_sub.x()) * sx))
+                y = img_sub.y() + int(round((clipped.y() - w_sub.y()) * sy))
+                w = max(0, int(round(clipped.width() * sx)))
+                h = max(0, int(round(clipped.height() * sy)))
+                x = max(0, min(self._frozen_image.width(), x))
+                y = max(0, min(self._frozen_image.height(), y))
+                x2 = min(self._frozen_image.width(), x + w)
+                y2 = min(self._frozen_image.height(), y + h)
+                return QRect(x, y, max(0, x2 - x), max(0, y2 - y))
+
         sx = float(self._frozen_image.width()) / float(self.width())
         sy = float(self._frozen_image.height()) / float(self.height())
         x = max(0, int(round(widget_rect.x() * sx)))
@@ -202,7 +329,12 @@ class RegionSnipperOverlay(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         if not self._frozen_pixmap.isNull():
-            painter.drawPixmap(self.rect(), self._frozen_pixmap)
+            if self._screen_segments:
+                painter.fillRect(self.rect(), QColor(TOKENS.surface_chassis))
+                for w_sub, img_sub in self._screen_segments:
+                    painter.drawPixmap(w_sub, self._frozen_pixmap, img_sub)
+            else:
+                painter.drawPixmap(self.rect(), self._frozen_pixmap)
         else:
             painter.fillRect(self.rect(), QColor(TOKENS.surface_chassis))
 

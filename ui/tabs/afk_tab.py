@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
 from backend.qt_bridge import BackendController
 from backend.service import (
     AFK_KICK_LIMIT_SEC,
-    AFK_PRESETS,
     get_afk_mode_hint,
     get_afk_mode_label,
     get_afk_presets,
@@ -32,7 +31,7 @@ from core.player import AFK_MODE_PING_PONG, AFK_MODE_RANDOM, AFK_MODE_SAFE_ZOOM
 from ui.theme import TOKENS, make_display_font, make_mono_font
 from ui.widgets import AnimatedToggleSwitch, HeroAfkCoreButton
 
-_COUNTDOWN_RE = re.compile(r"следующее действие через\s+(\d+)\s*с")
+_COUNTDOWN_RE = re.compile(r"(?:следующее действие через|next action in)\s+(\d+)\s*(?:с|s)\b")
 
 _COMPACT_MODE_KEYS: dict[str, str] = {
     AFK_MODE_RANDOM: "afk.mode_random",
@@ -413,10 +412,10 @@ class AntiAfkTab(QWidget):
             secs = int(match.group(1))
             self.countdown_label.setText(tr("afk.countdown", secs=secs))
             self.countdown_label.setStyleSheet(f"color: {TOKENS.ink_secondary};")
-        elif "ожидание активного окна Roblox" in message:
+        elif "ожидание активного окна Roblox" in message or "waiting for active Roblox window" in message:
             self.countdown_label.setText(tr("afk.waiting_roblox"))
             self.countdown_label.setStyleSheet(f"color: {TOKENS.ink_secondary};")
-        elif "окно RobloxPlayerBeta.exe не найдено" in message:
+        elif "окно RobloxPlayerBeta.exe не найдено" in message or "RobloxPlayerBeta.exe window not found" in message:
             self.countdown_label.setText(tr("afk.roblox_not_found"))
             self.countdown_label.setStyleSheet(f"color: {TOKENS.ink_secondary};")
 

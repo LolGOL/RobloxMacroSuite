@@ -240,6 +240,7 @@ class ReconnectWatchdog:
         self._thread: threading.Thread | None = None
         self._reconnecting = False
         self._log_watcher = RobloxLogWatcher()
+        self._summary_spec: tuple[str, dict[str, object]] | None = ("wd.off", {})
         self._status_summary: str = tr("wd.off")
         self._last_reconnect_at: str | None = None
         self._last_launch_ts: float | None = None
@@ -254,7 +255,8 @@ class ReconnectWatchdog:
 
     @property
     def is_reconnecting(self) -> bool:
-        return self._reconnecting
+        with self._lock:
+            return self._reconnecting
 
     @property
     def consecutive_attempts(self) -> int:
@@ -264,7 +266,11 @@ class ReconnectWatchdog:
     @property
     def status_summary(self) -> str:
         with self._lock:
-            return self._status_summary
+            spec = self._summary_spec
+            cached = self._status_summary
+        if spec is not None:
+            return tr(spec[0], **spec[1])
+        return cached
 
     @property
     def last_reconnect_at(self) -> str | None:
@@ -273,6 +279,13 @@ class ReconnectWatchdog:
 
     def _set_summary(self, text: str) -> None:
         with self._lock:
+            self._summary_spec = None
+            self._status_summary = text
+
+    def _set_summary_key(self, key: str, **kwargs: object) -> None:
+        text = tr(key, **kwargs)
+        with self._lock:
+            self._summary_spec = (key, dict(kwargs))
             self._status_summary = text
 
     def reset_attempt_limits(self) -> None:
@@ -369,22 +382,18 @@ class ReconnectWatchdog:
                     if not enabled:
                         banner_streak = 0
                         self.reset_attempt_limits()
-                        self._set_summary(tr("wd.off"))
+                        self._set_summary_key("wd.off")
                     elif self._limit_reached:
                         banner_streak = 0
-                        self._set_summary(
-                            tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts)
-                        )
+                        self._set_summary_key("wd.limit_reached", max_attempts=self._max_relaunch_attempts)
                     elif auto_relaunch and vip_url and launch_uri is None and not soft_reconnect:
                         banner_streak = 0
-                        self._set_summary(
-                            tr("wd.share_unsupported")
-                            if is_roblox_share_url(vip_url)
-                            else tr("wd.invalid_url")
+                        self._set_summary_key(
+                            "wd.share_unsupported" if is_roblox_share_url(vip_url) else "wd.invalid_url"
                         )
                     elif launch_uri is None and not soft_reconnect:
                         banner_streak = 0
-                        self._set_summary(tr("wd.no_target"))
+                        self._set_summary_key("wd.no_target")
                     else:
                         state = roblox_detector.get_roblox_state()
                         reason: str | None = None
@@ -431,15 +440,13 @@ class ReconnectWatchdog:
                                     )
                         else:
                             if auto_relaunch and vip_url and launch_uri is None:
-                                self._set_summary(
-                                    tr("wd.share_unsupported")
-                                    if is_roblox_share_url(vip_url)
-                                    else tr("wd.invalid_url")
+                                self._set_summary_key(
+                                    "wd.share_unsupported" if is_roblox_share_url(vip_url) else "wd.invalid_url"
                                 )
                             elif self._last_reconnect_at:
-                                self._set_summary(tr("wd.monitoring_last", stamp=self._last_reconnect_at))
+                                self._set_summary_key("wd.monitoring_last", stamp=self._last_reconnect_at)
                             else:
-                                self._set_summary(tr("wd.monitoring"))
+                                self._set_summary_key("wd.monitoring")
                 except Exception as exc:
                     logger.warning("Watchdog loop error: %s", exc)
                 self._stop_event.wait(self._poll_interval_sec)
@@ -457,7 +464,8 @@ class ReconnectWatchdog:
         is_crash: bool = False,
         launch_uri: str | None = None,
     ) -> None:
-        self._reconnecting = True
+        with self._lock:
+            self._reconnecting = True
         try:
             auto_relaunch = bool(cfg.get("auto_relaunch_enabled", False))
             if launch_uri is None and auto_relaunch:
@@ -469,7 +477,7 @@ class ReconnectWatchdog:
             if launch_uri is None:
                 if not (allow_soft and soft_reconnect):
                     return
-                self._set_summary(tr("wd.reconnecting", reason=reason))
+                self._set_summary_key("wd.reconnecting", reason=reason)
                 self._emit_status(tr("wd.status_reconnecting", reason=reason))
                 self._emit_toast(tr("wd.toast_reconnecting", reason=reason), "warning")
                 if self.on_before_relaunch is not None:
@@ -480,13 +488,13 @@ class ReconnectWatchdog:
                     stamp = datetime.now().strftime("%H:%M:%S")
                     with self._lock:
                         self._last_reconnect_at = stamp
-                    self._set_summary(tr("wd.soft_done", stamp=stamp))
+                    self._set_summary_key("wd.soft_done", stamp=stamp)
                     if self.on_reconnected is not None:
                         self.on_reconnected()
                     self._emit_status(tr("wd.status_soft_done"))
                     self._emit_toast(tr("wd.toast_soft_done"), "success")
                     return
-                self._set_summary(tr("wd.soft_fail_no_id"))
+                self._set_summary_key("wd.soft_fail_no_id")
                 self._emit_status(tr("wd.status_soft_fail"))
                 self._emit_toast(tr("wd.toast_need_id"), "warning")
                 return
@@ -495,6 +503,7 @@ class ReconnectWatchdog:
             with self._lock:
                 if self._consecutive_attempts >= self._max_relaunch_attempts:
                     self._limit_reached = True
+                    self._summary_spec = ("wd.limit_reached", {"max_attempts": self._max_relaunch_attempts})
                     self._status_summary = tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts)
                     limit_hit = True
                 else:
@@ -509,11 +518,11 @@ class ReconnectWatchdog:
                 elapsed = now - self._last_launch_ts
                 if elapsed < self._launch_cooldown_sec:
                     wait_left = max(1, int(round(self._launch_cooldown_sec - elapsed)))
-                    self._set_summary(tr("wd.cooldown", secs=wait_left))
+                    self._set_summary_key("wd.cooldown", secs=wait_left)
                     self._emit_status(tr("wd.status_cooldown", secs=wait_left))
                     return
 
-            self._set_summary(tr("wd.reconnecting", reason=reason))
+            self._set_summary_key("wd.reconnecting", reason=reason)
             self._emit_status(tr("wd.status_reconnecting", reason=reason))
             self._emit_toast(tr("wd.toast_reconnecting", reason=reason), "warning")
 
@@ -530,6 +539,9 @@ class ReconnectWatchdog:
                     and roblox_detector.get_roblox_client_rect() is not None
                 ):
                     self._log_watcher.reset()
+                    self._set_summary_key("wd.monitoring")
+                    if self.on_reconnected is not None:
+                        self.on_reconnected()
                     return
             else:
                 roblox_detector.terminate_roblox_processes()
@@ -567,11 +579,11 @@ class ReconnectWatchdog:
                 if attempt >= self._max_relaunch_attempts:
                     with self._lock:
                         self._limit_reached = True
-                    self._set_summary(tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts))
+                    self._set_summary_key("wd.limit_reached", max_attempts=self._max_relaunch_attempts)
                     self._emit_status(tr("wd.status_limit", max_attempts=self._max_relaunch_attempts))
                     self._emit_toast(tr("wd.toast_limit", max_attempts=self._max_relaunch_attempts), "error")
                 else:
-                    self._set_summary(tr("wd.err_no_window"))
+                    self._set_summary_key("wd.err_no_window")
                     self._emit_status(tr("wd.status_no_window"))
                     self._emit_toast(tr("wd.toast_no_window"), "error")
                 return
@@ -597,11 +609,11 @@ class ReconnectWatchdog:
                 if attempt >= self._max_relaunch_attempts:
                     with self._lock:
                         self._limit_reached = True
-                    self._set_summary(tr("wd.limit_reached", max_attempts=self._max_relaunch_attempts))
+                    self._set_summary_key("wd.limit_reached", max_attempts=self._max_relaunch_attempts)
                     self._emit_status(tr("wd.status_limit", max_attempts=self._max_relaunch_attempts))
                     self._emit_toast(tr("wd.toast_limit", max_attempts=self._max_relaunch_attempts), "error")
                 else:
-                    self._set_summary(tr("wd.err_load_failed"))
+                    self._set_summary_key("wd.err_load_failed")
                     self._emit_status(tr("wd.status_load_failed"))
                     self._emit_toast(tr("wd.toast_load_failed"), "warning")
                 return
@@ -611,15 +623,16 @@ class ReconnectWatchdog:
             stamp = datetime.now().strftime("%H:%M:%S")
             with self._lock:
                 self._last_reconnect_at = stamp
-            self._set_summary(tr("wd.monitoring_last", stamp=stamp))
+            self._set_summary_key("wd.monitoring_last", stamp=stamp)
             if self.on_reconnected is not None:
                 self.on_reconnected()
             self._emit_status(tr("wd.status_done"))
             self._emit_toast(tr("wd.toast_done"), "success")
         except Exception as exc:
             logger.exception("Watchdog reconnect error: %s", exc)
-            self._set_summary(tr("wd.err", err=exc))
+            self._set_summary_key("wd.err", err=str(exc))
             self._emit_status(tr("wd.status_err", err=exc))
             self._emit_toast(tr("wd.toast_err", err=exc), "error")
         finally:
-            self._reconnecting = False
+            with self._lock:
+                self._reconnecting = False

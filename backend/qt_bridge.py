@@ -21,7 +21,6 @@ class StatusMonitorThread(QThread):
     robloxStateChanged = Signal(str)
     inactivityUpdated = Signal(float)
     watchdogStatusChanged = Signal(str)
-    watchdogStatusChanged = Signal(str)
 
     def __init__(self, service: MacroSuiteService, parent: QObject | None = None) -> None:
         super().__init__(parent)
