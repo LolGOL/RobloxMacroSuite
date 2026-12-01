@@ -54,41 +54,26 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 
 ---
 
-## Key Features
+## ✨ Key Features
 
-- **Humanized Bezier Mouse (`Smooth Mouse`)**
-  - Moves the cursor along randomized asymmetric **cubic Bezier curves** paired with a 5th-order **Minimum-Jerk** velocity profile (natural acceleration and deceleration).
-  - High-precision **`100–120 Hz` time-driven interpolation** using a 1 ms Windows multimedia timer (`< 1% CPU` overhead) and sub-pixel residual accumulation so trajectories stay smooth and hit the exact target pixel.
-  - Supports both absolute screen coordinates and **relative mouse deltas (`Rel.`)** for rotating the 3D Roblox camera.
+* **Window-Relative Coordinates (`0.0–1.0`):** Records mouse actions and pixel checks relative to the inner Roblox client area (`GetClientRect` + `ClientToScreen`), ignoring Windows titlebar offsets. Share `.json` profiles across `1080p`, `2K`, `4K`, or windowed modes without broken clicks (with full backward compatibility for legacy absolute coordinates).
+* **Screen Region Snipper & Template Matching:** Built-in `Win+Shift+S`-style screen snipper and lightweight `numpy` Normalized Cross-Correlation (`NCC`) vision engine — zero OpenCV bloat. Use **`Find & Click Image`** (`click_image`) and **`Wait for Image`** (`wait_image`) steps to interact with dynamic UI buttons, minigames, and full-bag alerts. Templates are embedded as `base64` directly inside your `.json` profile.
+* **VIP Server & Crash Watchdog:** Monitors Roblox logs (`Error 267 / 277 / 278 / 279 / 529`) and process health. Automatically relaunches closed or disconnected clients straight into your private VIP server (`roblox://placeId=...&linkCode=...`), waits for map loading, and resumes your active Macro and Anti-AFK routines.
+* **Humanized Bezier Mouse Movement:** Smooth, organic cursor trajectories with micro-jitter and variable speed instead of robotic instant teleports.
+* **Visual Step Editor & Mini-HUD:** Edit delays, coordinates, thresholds, and image steps (double-click any row or use `+ Img`), plus an always-on-top compact Mini-HUD overlay.
+* **Bilingual UI (`EN / RU`):** Instant on-the-fly language switching without restarting the app.
 
-- **Visual Step Editor**
-  - Clean step table with inline double-click delay editing, manual step insertion (`Wait`, `Key`, `Click`, and **Pixel Trigger** `wait_pixel`), delay scaling (`×t Delays`), and redundant move pruning (`Prune`).
-  - Fast keyboard editing with `Del`, `Ctrl+D` (duplicate), and `Alt+↑` / `Alt+↓` (reorder).
-  - Target-window binding (`Roblox Only` + auto-focus), ±15% delay randomization, speed multiplier, and portable **`.json` profiles** with import/export.
+## 🆚 Why Roblox Macro Suite vs. TinyTask?
 
-- **Hybrid Watchdog & Smart Anti-AFK**
-  - **Auto-Reconnect Watchdog:** Detects crashes, closed windows, and disconnects (including **Error 277** / `Connection lost`) by tailing Roblox client logs and checking the disconnect banner. Attempts a **soft click on the *Reconnect* button** first, or relaunches the game via `roblox://` deeplink using your `Place ID` and optional VIP server `Link Code`, then auto-resumes Anti-AFK or a chosen macro.
-  - **Smart Anti-AFK:** Tracks the 20-minute AFK kick timer with three modes (**Random**, **Ping-Pong**, and **Zoom**), quick presets, custom keys, and window auto-focus.
-
-- **Auto-Clicker & Non-Intrusive Mini-HUD**
-  - **Auto-Clicker / Hold Engine:** Supports `LMB`, `RMB`, `Middle`, **side mouse buttons (`X1` / `X2`)**, and keyboard keys in **Spam** (randomized ms interval) or **Hold** mode, triggered via **Toggle** or **Hold-to-run**.
-  - **Floating Mini-HUD:** Compact status overlay (`Idle`, `Anti-AFK`, `Playing`, `Recording`, `AutoClicker`) with `WS_EX_NOACTIVATE` so clicking `AFK` or `Stop` never steals focus from Roblox.
-
-- **Bilingual Interface (`RU / EN`)**
-  - Automatically detects your OS language on first launch and lets you switch between **English** and **Russian** on the fly in **Settings**.
-
----
-
-## RobloxMacroSuite vs TinyTask
-
-| Feature | Roblox Macro Suite | TinyTask |
-| :--- | :--- | :--- |
-| **Roblox Window Awareness** | Detects `RobloxPlayerBeta.exe` (Active / Background / Offline), supports **Roblox Only** & auto-focus | None — replays input blindly across whatever window is open |
-| **Mouse Physics (Bezier)** | Cubic Bezier paths + Minimum-Jerk easing at `100–120 Hz` + relative 3D camera support | Raw linear / raw recorded cursor coordinates only |
-| **Step Editing** | Visual table, inline delay edits, `Del` / `Ctrl+D` / `Alt+↑/↓`, delay scaling, `Pixel Trigger` | None — any mistake requires re-recording from scratch |
-| **Watchdog & Anti-AFK** | Hybrid log + screen disconnect detection (Error 277), soft-click & deeplink reconnect, 3-mode Anti-AFK | Not available |
-| **Interface & HUD** | *Calm Obsidian* dark UI, non-focus-stealing Mini-HUD (`WS_EX_NOACTIVATE`), system tray, `RU / EN` | Minimal legacy toolbar, no overlay HUD or localization |
-| **Profile Format** | Human-readable `.json` profiles with import / export | Proprietary `.rec` binary files |
+| Feature | TinyTask | Roblox Macro Suite `v1.4.0` |
+| :--- | :---: | :---: |
+| **Window-Relative Coords (Multi-Resolution)** | ❌ Fixed screen pixels | ✅ Auto-scales to any window size |
+| **Find & Click / Wait for Image** | ❌ | ✅ Built-in Region Snipper + `base64` templates |
+| **VIP Server Reconnect & Crash Relaunch** | ❌ | ✅ `roblox://` auto-relaunch + auto-resume |
+| **Humanized Bezier Cursor Paths** | ❌ Linear / instant | ✅ Natural curves + jitter |
+| **Visual Step-by-Step Editor** | ❌ Blind binary `.rec` | ✅ Editable & portable `.json` profiles |
+| **Anti-AFK & Compact Mini-HUD** | ❌ | ✅ Built-in |
+| **Memory Injection / DLL Hooks** | ✅ External | ✅ 100% External WinAPI (`SendInput`) |
 
 ---
 
