@@ -229,8 +229,8 @@ export function FeatureShowcase() {
         </div>
 
         {/* Right 7 cols: Authentic Calm Obsidian 4-Screen Interactive App Demo */}
-        <div className="lg:col-span-7">
-          <div className="relative rounded-[var(--radius-section)] border border-[var(--border-subtle)] bg-sunken p-3 sm:p-5 lg:p-7">
+        <div className="min-w-0 lg:col-span-7">
+          <div className="relative rounded-[var(--radius-section)] border border-[var(--border-subtle)] bg-sunken p-2 sm:p-5 lg:p-7">
             <div className="mb-3.5 flex items-center justify-between gap-2 font-mono text-[11px] text-ink-muted">
               <span className="truncate tabular-nums">{copy.windowTag}</span>
               <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-ink-secondary">

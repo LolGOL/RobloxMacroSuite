@@ -532,7 +532,7 @@ export function AppWindowMockup({
   const currentLogText = afkLog ?? t.logDefault;
 
   return (
-    <div className="mx-auto w-full max-w-[424px] overflow-hidden rounded-[8px] border border-[var(--border-strong)] bg-[#111215] shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+    <div className="mx-auto w-full max-w-[412px] min-w-0 overflow-hidden rounded-[8px] border border-[var(--border-strong)] bg-[#111215] shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
       {/* Real Calm Obsidian Titlebar */}
       <div className="flex h-10 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#141519] px-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -737,7 +737,7 @@ export function AppWindowMockup({
                 </div>
 
                 {/* Interval & Auto-focus */}
-                <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="flex items-center gap-1.5">
                     <span className="text-[#8a91a0]">{t.intervalLabel}</span>
                     <input
@@ -746,7 +746,7 @@ export function AppWindowMockup({
                       aria-label="Interval min"
                       value={intervalMin}
                       onChange={(e) => setIntervalMin(e.target.value)}
-                      className="w-11 rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-1.5 py-1 text-center font-mono text-[11px] tabular-nums text-[#eceef2] focus:border-[var(--border-active)] focus:outline-none"
+                      className="w-10 sm:w-11 rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-1.5 py-1 text-center font-mono text-[11px] tabular-nums text-[#eceef2] focus:border-[var(--border-active)] focus:outline-none"
                     />
                     <span className="text-[#585e6b]">—</span>
                     <div className="flex items-center rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-1.5 py-1">
@@ -787,7 +787,7 @@ export function AppWindowMockup({
                 {/* Keys Row */}
                 <div className="mt-2.5 flex items-center gap-1.5 text-[11px]">
                   <span className="shrink-0 text-[#8a91a0]">{t.keysLabel}</span>
-                  <div className="flex flex-1 items-center gap-1">
+                  <div className="flex min-w-0 flex-1 items-center gap-1">
                     {AFK_KEYS.map((key) => {
                       const active = selectedKeys.includes(key);
                       return (
@@ -797,7 +797,7 @@ export function AppWindowMockup({
                           onClick={() => toggleAfkKey(key)}
                           aria-pressed={active}
                           className={`h-7 rounded-[4px] border font-mono text-[10px] font-semibold transition-colors ${
-                            key === "SPACE" ? "flex-1 px-2" : "w-7"
+                            key === "SPACE" ? "min-w-0 flex-1 px-1.5 sm:px-2" : "w-6 shrink-0 sm:w-7"
                           } ${
                             active
                               ? "border-[var(--border-active)] bg-[#282c36] text-[#eceef2]"
@@ -818,7 +818,7 @@ export function AppWindowMockup({
           {activeId === "macro-bezier" && (
             <div className="flex flex-1 flex-col gap-2">
               {/* Profile Bar */}
-              <div className="flex items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[#16181d] p-2">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-[6px] border border-[var(--border-subtle)] bg-[#16181d] p-2">
                 <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-[0.04em] text-[#8a91a0]">
                   {t.profileLabel}
                 </span>
@@ -829,7 +829,7 @@ export function AppWindowMockup({
                     setProfileName(e.target.value);
                     setMacroToast(e.target.value);
                   }}
-                  className="min-w-0 flex-1 rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-2 py-1 font-sans text-[11px] text-[#eceef2] focus:border-[var(--border-active)] focus:outline-none"
+                  className="min-w-[110px] flex-1 rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-2 py-1 font-sans text-[11px] text-[#eceef2] focus:border-[var(--border-active)] focus:outline-none"
                 >
                   <option value="obby_farm_4k.json">obby_farm_4k.json</option>
                   <option value="bee_swarm_loop.json">bee_swarm_loop.json</option>
@@ -906,7 +906,7 @@ export function AppWindowMockup({
 
               {/* Loops / Speed / Modifiers */}
               <div className="rounded-[6px] border border-[var(--border-subtle)] bg-[#16181d] p-2 text-[11px]">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <span className="text-[#8a91a0]">{t.loopsLabel}</span>
                     <input
@@ -957,7 +957,7 @@ export function AppWindowMockup({
               {/* Steps Table & Bottom Toolbar */}
               <div className="flex flex-1 flex-col justify-between overflow-hidden rounded-[6px] border border-[var(--border-subtle)] bg-[#16181d]">
                 <div>
-                  <div className="grid grid-cols-[24px_82px_1fr_54px] border-b border-[var(--border-subtle)] bg-[#1b1d23] px-2.5 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.05em] text-[#8a91a0]">
+                  <div className="grid grid-cols-[20px_70px_1fr_44px] border-b border-[var(--border-subtle)] bg-[#1b1d23] px-2 py-1.5 font-mono text-[9px] font-semibold uppercase tracking-[0.05em] text-[#8a91a0] sm:grid-cols-[24px_82px_1fr_54px] sm:px-2.5">
                     <span>#</span>
                     <span>{t.colAction}</span>
                     <span>{t.colParams}</span>
@@ -982,7 +982,7 @@ export function AppWindowMockup({
                                 setSelectedStepId(step.id);
                                 setDelayInput(step.delay.replace(".", ","));
                               }}
-                              className={`grid w-full grid-cols-[24px_82px_1fr_54px] items-center px-2.5 py-2 text-left transition-colors ${
+                              className={`grid w-full grid-cols-[20px_70px_1fr_44px] items-center px-2 py-2 text-left transition-colors sm:grid-cols-[24px_82px_1fr_54px] sm:px-2.5 ${
                                 isPlayingRow
                                   ? "bg-[#152d24] text-signal-active"
                                   : isSelected
@@ -1006,7 +1006,7 @@ export function AppWindowMockup({
 
                 {/* Bottom Step Toolbar */}
                 <div className="border-t border-[var(--border-subtle)] bg-[#16181d] p-2">
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     <span className="text-[10px] text-[#8a91a0]">{t.delLabel}</span>
                     <input
                       type="text"
@@ -1104,7 +1104,7 @@ export function AppWindowMockup({
                     </span>
                   </div>
 
-                  <div className="mt-1.5 flex items-center justify-between gap-1.5">
+                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
@@ -1169,7 +1169,7 @@ export function AppWindowMockup({
             <div className="flex flex-1 flex-col gap-3">
               {/* Autoclicker / Hold Engine */}
               <div className="rounded-[6px] border border-[var(--border-subtle)] bg-[#16181d] p-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-[#8a91a0]">
                     {t.autoclickerTitle}
                   </span>
@@ -1200,7 +1200,7 @@ export function AppWindowMockup({
                   </select>
                 </div>
 
-                <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="inline-flex rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] p-0.5">
                     {(["spam", "hold"] as const).map((m) => (
                       <button
@@ -1243,7 +1243,7 @@ export function AppWindowMockup({
                   </div>
                 </div>
 
-                <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <div className="inline-flex rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] p-0.5">
                     {(["toggle", "hold"] as const).map((m) => (
                       <button
@@ -1308,7 +1308,7 @@ export function AppWindowMockup({
                     />
                   </div>
 
-                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-1.5">
                       <span className="text-[#8a91a0]">{t.loadDelayLabel}</span>
                       <div className="flex items-center rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-2 py-1">
@@ -1345,14 +1345,14 @@ export function AppWindowMockup({
                     />
                   </div>
 
-                  <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px]">
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <span className="shrink-0 text-[#cbd0da]">{t.autoStartMacro}</span>
                       <select
                         aria-label={t.autoStartMacro}
                         value={autoStartMacroProfile}
                         onChange={(e) => setAutoStartMacroProfile(e.target.value)}
-                        className="min-w-0 flex-1 rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-2 py-1 text-[11px] text-[#eceef2] focus:outline-none"
+                        className="min-w-[84px] flex-1 rounded-[4px] border border-[var(--border-subtle)] bg-[#111215] px-2 py-1 text-[11px] text-[#eceef2] focus:outline-none"
                       >
                         <option value="(current)">{t.currentOption}</option>
                         <option value="obby_farm_4k.json">obby_farm_4k.json</option>
@@ -1416,7 +1416,7 @@ export function AppWindowMockup({
                           type="button"
                           onClick={() => setRebindingKey(listening ? null : slot)}
                           onKeyDown={(e) => handleHotkeyCapture(e, slot)}
-                          className={`min-w-[84px] rounded-[4px] border px-2 py-0.5 text-center font-mono text-[10px] font-semibold transition-colors ${
+                          className={`min-w-[68px] sm:min-w-[84px] rounded-[4px] border px-2 py-0.5 text-center font-mono text-[10px] font-semibold transition-colors ${
                             listening
                               ? "border-signal-active bg-[var(--signal-active-dim)] text-signal-active"
                               : "border-[var(--border-subtle)] bg-[#20232b] text-[#eceef2] hover:border-[var(--border-strong)]"
@@ -1534,7 +1534,7 @@ export function AppWindowMockup({
                     {APP_VERSION}
                   </span>
                 </div>
-                <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <span
                     className={`truncate ${
                       updateStatus === "latest" ? "text-signal-active" : "text-[#8a91a0]"
