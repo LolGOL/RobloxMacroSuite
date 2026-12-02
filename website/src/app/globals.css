@@ -1,0 +1,226 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+
+  /* 1. Surfaces — Calm Obsidian Matte Graphite */
+  --surface-sunken: #0a0b0d;
+  --surface-canvas: #111215;
+  --surface-elevated: #181a1f;
+  --surface-interactive: #22252c;
+  --surface-hover: #2a2e37;
+  --surface-pressed: #16181d;
+
+  /* 2. Ink — Soft Monochrome Hierarchy */
+  --ink-primary: #eceef2;
+  --ink-secondary: #8a91a0;
+  --ink-muted: #585e6b;
+  --ink-on-accent: #111215;
+  --ink-on-signal: #071711;
+
+  /* 3. Borders & Hairlines */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-active: rgba(236, 238, 242, 0.42);
+
+  /* 4. Monochrome CTA + Strict Telemetry Signals */
+  --accent-primary: #eceef2;
+  --accent-hover: #ffffff;
+  --accent-pressed: #d0d4dc;
+
+  --signal-active: #10b981;
+  --signal-active-dim: rgba(16, 185, 129, 0.12);
+  --signal-active-border: rgba(16, 185, 129, 0.34);
+
+  --signal-record: #ef4444;
+  --signal-record-dim: rgba(239, 68, 68, 0.14);
+  --signal-record-border: rgba(239, 68, 68, 0.36);
+
+  /* 5. Geometry & Kinetics */
+  --radius-control: 4px;
+  --radius-section: 6px;
+  --radius-window: 8px;
+  --ease-snap: cubic-bezier(0.2, 0, 0, 1);
+  --dur-snap: 110ms;
+  --dur-disclosure: 220ms;
+}
+
+@theme inline {
+  --color-sunken: var(--surface-sunken);
+  --color-canvas: var(--surface-canvas);
+  --color-elevated: var(--surface-elevated);
+  --color-interactive: var(--surface-interactive);
+  --color-ink-primary: var(--ink-primary);
+  --color-ink-secondary: var(--ink-secondary);
+  --color-ink-muted: var(--ink-muted);
+  --color-signal-active: var(--signal-active);
+  --color-signal-record: var(--signal-record);
+
+  --font-display: "Unbounded", "Segoe UI", sans-serif;
+  --font-sans: "IBM Plex Sans", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", monospace;
+}
+
+html {
+  background-color: var(--surface-sunken);
+  color: var(--ink-primary);
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--surface-sunken);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: clip;
+}
+
+/* Subtle architectural 1px telemetry grid on Hero backdrop */
+.bg-telemetry-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+/* Tabular figures for metrics, hotkeys, coordinates, timers */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible skip link (visually hidden until keyboard focus) */
+.skip-link:where(:not(:focus-visible, :focus-within, :active)) {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
+.skip-link:focus-visible {
+  position: fixed;
+  inset-block-start: 16px;
+  inset-inline-start: 16px;
+  z-index: 60;
+  padding: 10px 16px;
+  background-color: var(--accent-primary);
+  color: var(--ink-on-accent);
+  border-radius: var(--radius-control);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Unified focus-visible ring */
+:where(a, button, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+/* Accessible Tab underline indicator (non-color cue + Forced Colors safe) */
+.feature-tab {
+  position: relative;
+}
+
+.feature-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset-block-start: 0;
+  inset-block-end: 0;
+  inset-inline-start: 0;
+  border-inline-start: 2px solid var(--signal-active);
+}
+
+/* Native <details> / ::details-content smooth intrinsic-size accordion */
+.changelog-details::details-content {
+  interpolate-size: allow-keywords;
+  overflow: clip;
+  contain: layout;
+}
+
+.changelog-details:not([open])::details-content {
+  block-size: 0;
+}
+
+.changelog-summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.changelog-summary::-webkit-details-marker {
+  display: none;
+}
+
+.changelog-summary::before {
+  content: "";
+  inline-size: 14px;
+  block-size: 14px;
+  flex-shrink: 0;
+  background-color: currentColor;
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  rotate: -90deg;
+}
+
+.changelog-details[open] > .changelog-summary::before {
+  rotate: 0deg;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .changelog-summary::before {
+    transition: rotate var(--dur-disclosure) var(--ease-snap);
+  }
+
+  .changelog-details::details-content {
+    transition:
+      block-size var(--dur-disclosure) var(--ease-snap),
+      content-visibility var(--dur-disclosure) var(--ease-snap),
+      display var(--dur-disclosure) var(--ease-snap);
+    transition-behavior: allow-discrete;
+  }
+
+  .pulse-dot {
+    animation: telemetry-pulse 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes telemetry-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .feature-tab[aria-selected="true"]::after {
+    border-color: Highlight;
+  }
+
+  :where(a, button, summary, [tabindex]):focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
