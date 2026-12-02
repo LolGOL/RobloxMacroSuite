@@ -3,7 +3,13 @@ export const RELEASES_URL =
 export const REPO_URL = "https://github.com/LolGOL/RobloxMacroSuite";
 export const APP_VERSION = "v1.4.1";
 
-export type FeatureId = "anti-afk" | "macro-bezier" | "autoclicker-watchdog";
+export type Locale = "en" | "ru";
+
+export type FeatureId =
+  | "anti-afk"
+  | "macro-bezier"
+  | "autoclicker-watchdog"
+  | "settings-hotkeys";
 
 export interface FeatureSpec {
   id: FeatureId;
@@ -16,107 +22,16 @@ export interface FeatureSpec {
   metrics: readonly { label: string; value: string }[];
 }
 
-export const FEATURES: readonly FeatureSpec[] = [
-  {
-    id: "anti-afk",
-    tabLabel: "Anti-AFK и Mini-HUD",
-    hotkey: "F10",
-    eyebrow: "ЗАЩИТА ОТ 20-МИНУТНОГО КИКА",
-    title: "Умный Anti-AFK без лишних прыжков",
-    summary:
-      "Таймер до 20-минутного таймаута Roblox с рандомизированными интервалами 60–180 с, автофокусом окна и опциональным Mini-HUD поверх игры.",
-    bullets: [
-      "3 режима активности: Случайный, Ping-Pong и Safe Zoom",
-      "Отправка скан-кодов клавиш только в активный процесс Roblox",
-      "Компактный плавающий Mini-HUD без перехвата фокуса окна",
-    ],
-    metrics: [
-      { label: "Лимит кика", value: "20:00" },
-      { label: "Интервал", value: "60–180 с" },
-      { label: "Хоткей", value: "F10" },
-    ],
-  },
-  {
-    id: "macro-bezier",
-    tabLabel: "Макросы и Smooth Bezier",
-    hotkey: "F6 / F7",
-    eyebrow: "АДАПТИВНЫЕ ПРОФИЛИ 1080P — 4K",
-    title: "Запись шагов и поиск по картинке",
-    summary:
-      "Относительные координаты клиентской области (0.0–1.0), плавные кривые Безье с микро-джиттером и встроенный Region Snipper для QTE и меню.",
-    bullets: [
-      "Точная привязка GetClientRect + ClientToScreen для любого разрешения",
-      "Шаг «Найти и кликнуть картинку» с Турбо-режимом и привязкой клавиши",
-      "Читаемые профили .json с шаблонами изображений в base64",
-    ],
-    metrics: [
-      { label: "Координаты", value: "0.0–1.0" },
-      { label: "Траектория", value: "Bezier + Jitter" },
-      { label: "Запись / Старт", value: "F6 / F7" },
-    ],
-  },
-  {
-    id: "autoclicker-watchdog",
-    tabLabel: "Автокликер и VIP-Watchdog",
-    hotkey: "F9",
-    eyebrow: "АВТОНОМНЫЙ ФАРМ 24/7",
-    title: "Гибкий кликер и автореконнект при краше",
-    summary:
-      "Режимы Spam и Hold для ЛКМ/ПКМ/клавиш с рандомизацией задержек, плюс мониторинг разрывов 267/277/278/279/529 и возврат на ваш VIP-сервер.",
-    bullets: [
-      "Интервал 45–85 мс с джиттером и активацией Toggle или Hold",
-      "Автоматический перезапуск RobloxPlayerBeta.exe через roblox:// URI",
-      "Возобновление Anti-AFK и выбранного макро-профиля после прогрузки",
-    ],
-    metrics: [
-      { label: "Коды ошибок", value: "267 / 277 / 279 / 529" },
-      { label: "Задержка клика", value: "45–85 мс" },
-      { label: "Активация", value: "F9" },
-    ],
-  },
-];
-
 export interface HotkeyItem {
   key: string;
   action: string;
 }
-
-export const GLOBAL_HOTKEYS: readonly HotkeyItem[] = [
-  { key: "F6", action: "Начать / остановить запись макроса" },
-  { key: "F7", action: "Запустить / поставить на паузу макрос" },
-  { key: "F8", action: "Остановить все активные задачи" },
-  { key: "F9", action: "Переключить или удерживать автокликер" },
-  { key: "F10", action: "Запустить / остановить Anti-AFK" },
-];
 
 export interface RequirementRow {
   label: string;
   value: string;
   detail: string;
 }
-
-export const SYSTEM_REQUIREMENTS: readonly RequirementRow[] = [
-  {
-    label: "Операционная система",
-    value: "Windows 10 / 11 (64-bit)",
-    detail: "Нативный ввод через стандартный Windows API (SendInput)",
-  },
-  {
-    label: "Формат поставки",
-    value: "Portable .exe (~28 МБ)",
-    detail: "Без установщика — config.json и профили хранятся рядом с файлом",
-  },
-  {
-    label: "Архитектура ввода",
-    value: "100% External WinAPI",
-    detail: "Ноль DLL-инжектов, без чтения и модификации памяти клиента",
-  },
-  {
-    label: "Запуск из исходников",
-    value: "Python 3.11+ • PySide6",
-    detail: "Открытый код: pynput, mss, numpy и PyInstaller для сборки",
-  },
-];
 
 export interface ChangelogRelease {
   version: string;
@@ -127,50 +42,544 @@ export interface ChangelogRelease {
   changes: readonly string[];
 }
 
-export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
-  {
-    version: "v1.4.1",
-    date: "01.12.2026",
-    tag: "Актуальный релиз",
-    title: "Относительные координаты, Region Snipper и автообновление",
-    defaultOpen: true,
-    changes: [
-      "Относительные координаты клиентской области (0.0–1.0) через GetClientRect + ClientToScreen для переносимости профилей между 1080p, 2K и 4K.",
-      "Встроенный инструмент выделения экрана (Region Snipper) и поиск шаблонов на numpy с Турбо-режимом и нажатием клавиши для QTE.",
-      "Встроенный автообновлятор с GitHub Releases и установка новой версии в один клик из вкладки «Настройки».",
-    ],
+export interface SiteCopy {
+  meta: {
+    title: string;
+    description: string;
+  };
+  skipLink: string;
+  nav: {
+    ariaLabel: string;
+    features: string;
+    requirements: string;
+    changelog: string;
+  };
+  header: {
+    downloadShort: string;
+    langToggleAria: string;
+  };
+  hero: {
+    badgeArch: string;
+    title: string;
+    subtitleBefore: string;
+    subtitleAccent: string;
+    subtitleMiddle: string;
+    subtitleCode: string;
+    subtitleAfter: string;
+    ctaDownload: string;
+    ctaExplore: string;
+    footnote: string;
+    telemetry: readonly { label: string; value: string }[];
+  };
+  featuresSection: {
+    eyebrow: string;
+    title: string;
+    subtitle: string;
+    tablistAriaLabel: string;
+    windowTag: string;
+    uiThemeTag: string;
+    prevScreenAria: string;
+    nextScreenAria: string;
+    features: readonly FeatureSpec[];
+  };
+  requirementsSection: {
+    eyebrow: string;
+    title: string;
+    subtitleBefore: string;
+    subtitleCode: string;
+    subtitleAfter: string;
+    envHeader: string;
+    requirements: readonly RequirementRow[];
+    hotkeysHeader: string;
+    hotkeysNote: string;
+    hotkeys: readonly HotkeyItem[];
+    smartscreenTitle: string;
+    smartscreenBefore: string;
+    smartscreenAction: string;
+    smartscreenMid: string;
+    smartscreenAfter: string;
+  };
+  changelogSection: {
+    eyebrow: string;
+    title: string;
+    expandAll: string;
+    collapseAll: string;
+    releases: readonly ChangelogRelease[];
+  };
+  footer: {
+    tagline: string;
+    disclaimer: string;
+    download: string;
+    github: string;
+    backToTop: string;
+  };
+}
+
+export const SITE_COPY: Record<Locale, SiteCopy> = {
+  en: {
+    meta: {
+      title: "RobloxMacroSuite v1.4.1 — External Roblox Automation for Windows",
+      description:
+        "Lightweight external Roblox automation suite in Calm Obsidian UI: Anti-AFK, Smooth Bezier macro recorder with relative coordinates, autoclicker, and VIP-Watchdog via WinAPI SendInput.",
+    },
+    skipLink: "Skip to main content",
+    nav: {
+      ariaLabel: "Primary navigation",
+      features: "Features",
+      requirements: "Requirements",
+      changelog: "Changelog",
+    },
+    header: {
+      downloadShort: `.exe ${APP_VERSION}`,
+      langToggleAria: "Switch site language",
+    },
+    hero: {
+      badgeArch: "Windows 10 & 11 • External WinAPI",
+      title: "External Roblox automation without the noise.",
+      subtitleBefore: "A lightweight desktop utility in the dark ",
+      subtitleAccent: "Calm Obsidian",
+      subtitleMiddle:
+        " interface: smart Anti-AFK, macro recording with Smooth Bezier paths and relative coordinates, autoclicker, and VIP-Watchdog. Powered strictly by ",
+      subtitleCode: "SendInput",
+      subtitleAfter: " with zero memory reads.",
+      ctaDownload: "Download for Windows (.exe)",
+      ctaExplore: "Explore modules & live UI",
+      footnote: "Portable PyInstaller build • Open-source on GitHub • EN / RU",
+      telemetry: [
+        { label: "SECURITY", value: "0 DLL / 0 Memory Read" },
+        { label: "WINDOW COORDS", value: "0.0–1.0 (1080p / 2K / 4K)" },
+        { label: "TEMPLATE MATCHING", value: "numpy + Region Snipper" },
+        { label: "GLOBAL HOTKEYS", value: "F5 / F6 / F7 / F8 / F10" },
+      ],
+    },
+    featuresSection: {
+      eyebrow: "01 // AUTOMATION MODULES",
+      title: "Four screens. One compact window.",
+      subtitle:
+        "Switch tabs on the left or click directly inside the interactive Calm Obsidian window — controls, timer, logs, and language sync in real time.",
+      tablistAriaLabel: "RobloxMacroSuite core modules",
+      windowTag: "412×576 FRAMELESS",
+      uiThemeTag: "Calm Obsidian UI",
+      prevScreenAria: "Previous window screen",
+      nextScreenAria: "Next window screen",
+      features: [
+        {
+          id: "anti-afk",
+          tabLabel: "Anti-AFK & Mini-HUD",
+          hotkey: "F10",
+          eyebrow: "20-MINUTE KICK PROTECTION",
+          title: "Smart Anti-AFK without robotic jumps",
+          summary:
+            "Tracks the 20-minute Roblox idle timeout with randomized 15–180s presets, auto-focus recovery, custom key pools, and an optional Mini-HUD overlay.",
+          bullets: [
+            "3 activity modes: Random, Ping-Pong, and Zoom",
+            "Sends hardware scan codes only when Roblox is active or auto-focused",
+            "Live session countdown, presets (Jump / Farm / Ping), and event log",
+          ],
+          metrics: [
+            { label: "Kick timeout", value: "20:00" },
+            { label: "Default interval", value: "15–55 s" },
+            { label: "Hotkey", value: "F10" },
+          ],
+        },
+        {
+          id: "macro-bezier",
+          tabLabel: "Macros & Smooth Bezier",
+          hotkey: "F6 / F7",
+          eyebrow: "ADAPTIVE PROFILES 1080P — 4K",
+          title: "Step recorder, Bezier paths & image match",
+          summary:
+            "Relative client-area coordinates (0.0–1.0), Smooth Bezier mouse curves with ±15% timing jitter, step table editing, and Region Snipper for QTE.",
+          bullets: [
+            "Accurate GetClientRect + ClientToScreen scaling across 1080p, 2K, and 4K",
+            "Template image search step (+ Img) with numpy matching and Turbo mode",
+            "Portable .json profiles with base64 templates and inline delay tuning",
+          ],
+          metrics: [
+            { label: "Coordinates", value: "0.0–1.0" },
+            { label: "Trajectory", value: "Bezier + Jitter" },
+            { label: "Rec / Play", value: "F6 / F7" },
+          ],
+        },
+        {
+          id: "autoclicker-watchdog",
+          tabLabel: "Utilities & VIP-Watchdog",
+          hotkey: "F5",
+          eyebrow: "24/7 UNATTENDED FARMING",
+          title: "Autoclicker engine & crash auto-reconnect",
+          summary:
+            "Spam and Hold engine for LMB/RMB with randomized ms intervals, paired with Watchdog monitoring for 267/277/278/279/529 disconnects and VIP relaunch.",
+          bullets: [
+            "45–85 ms jittered clicker with Toggle or Hold-to-run and Roblox-only filter",
+            "Automatic RobloxPlayerBeta.exe relaunch via roblox:// private server URI",
+            "Resumes Anti-AFK and selected macro profile after map load delay",
+          ],
+          metrics: [
+            { label: "Error codes", value: "267 / 277 / 279 / 529" },
+            { label: "Click delay", value: "45–85 ms" },
+            { label: "Hotkey", value: "F5" },
+          ],
+        },
+        {
+          id: "settings-hotkeys",
+          tabLabel: "Settings, Hotkeys & Tray",
+          hotkey: "F8",
+          eyebrow: "CUSTOMIZATION & SYSTEM TRAY",
+          title: "Global hotkeys, Mini-HUD & one-click updates",
+          summary:
+            "Rebind global hotkeys (F6–F10), pin the frameless window on top, minimize to system tray, switch EN/RU live, and check GitHub Releases for updates.",
+          bullets: [
+            "Click-to-rebind global keycaps with instant Reset to defaults",
+            "Always on Top pin, minimize-to-tray on close, and Windows startup (HKCU)",
+            "Built-in GitHub Releases updater and portable data directory",
+          ],
+          metrics: [
+            { label: "Languages", value: "EN / RU" },
+            { label: "Stop All", value: "F8" },
+            { label: "Version", value: APP_VERSION },
+          ],
+        },
+      ],
+    },
+    requirementsSection: {
+      eyebrow: "02 // SYSTEM REQUIREMENTS & ARCHITECTURE",
+      title: "Windows 10 / 11 with zero bloat",
+      subtitleBefore: "Runs from a single portable ",
+      subtitleCode: "RobloxMacroSuite.exe",
+      subtitleAfter: " or directly from Python 3.11+ source.",
+      envHeader: "Runtime environment",
+      requirements: [
+        {
+          label: "Operating System",
+          value: "Windows 10 / 11 (64-bit)",
+          detail: "Native input via standard Windows API (SendInput)",
+        },
+        {
+          label: "Distribution",
+          value: "Portable .exe (~28 MB)",
+          detail: "No installer needed — config.json and profiles live beside the binary",
+        },
+        {
+          label: "Input Architecture",
+          value: "100% External WinAPI",
+          detail: "Zero DLL injection, zero client memory reading or patching",
+        },
+        {
+          label: "Run from Source",
+          value: "Python 3.11+ • PySide6",
+          detail: "Open source: pynput, mss, numpy, and PyInstaller build script",
+        },
+      ],
+      hotkeysHeader: "Global Hotkeys",
+      hotkeysNote: "Rebindable in UI",
+      hotkeys: [
+        { key: "F5", action: "Toggle or hold Autoclicker" },
+        { key: "F6", action: "Start / stop macro recording" },
+        { key: "F7", action: "Play / pause active macro" },
+        { key: "F8", action: "Stop all active tasks" },
+        { key: "F10", action: "Start / stop Anti-AFK" },
+      ],
+      smartscreenTitle: "Windows SmartScreen & UIPI",
+      smartscreenBefore:
+        "Because this is a free open-source build without a paid EV code-signing certificate, Windows SmartScreen may prompt on first launch: click ",
+      smartscreenAction: "«More info» → «Run anyway»",
+      smartscreenMid: ", or compile the ",
+      smartscreenAfter:
+        " from source via build.bat. If UIPI blocks input in an elevated game window, run the utility as Administrator.",
+    },
+    changelogSection: {
+      eyebrow: "03 // RELEASE HISTORY",
+      title: "Changelog",
+      expandAll: "Expand all",
+      collapseAll: "Collapse all",
+      releases: [
+        {
+          version: "v1.4.1",
+          date: "2026-12-01",
+          tag: "Latest release",
+          title: "Relative coordinates, Region Snipper & auto-updater",
+          defaultOpen: true,
+          changes: [
+            "Relative client-area coordinates (0.0–1.0) via GetClientRect + ClientToScreen so profiles stay portable across 1080p, 2K, and 4K.",
+            "Built-in Region Snipper and numpy template matching with Turbo mode and key binding for QTE prompts.",
+            "Integrated GitHub Releases updater with one-click update check inside the Settings screen.",
+          ],
+        },
+        {
+          version: "v1.3.0",
+          date: "2026-11-24",
+          tag: "Automation",
+          title: "VIP-Watchdog & crash session recovery",
+          changes: [
+            "Monitors disconnect codes (267 / 277 / 278 / 279 / 529) and RobloxPlayerBeta.exe process crashes.",
+            "Direct private-server relaunch via roblox://placeId=...&linkCode=... URI with configurable map load delay.",
+            "Automatically resumes Anti-AFK and the selected macro profile after reconnecting.",
+          ],
+        },
+        {
+          version: "v1.2.0",
+          date: "2026-11-14",
+          tag: "Input Engine",
+          title: "Smooth Bezier, step table editor & EN/RU",
+          changes: [
+            "Smooth Bezier cursor interpolation with configurable micro-jitter and relative drag support.",
+            "Macro step table editor with inline delay tuning, pruning, and human-readable .json profiles.",
+            "Instant live UI switching between English and Russian (EN / RU).",
+          ],
+        },
+        {
+          version: "v1.0.0",
+          date: "2026-11-02",
+          tag: "Initial release",
+          title: "Calm Obsidian UI, Anti-AFK & Mini-HUD",
+          changes: [
+            "Compact frameless 412×576 dark window with live Roblox process indicator and system tray minimization.",
+            "Anti-AFK with 3 activity modes (Random, Ping-Pong, Zoom) and global hotkeys.",
+            "Floating Mini-HUD overlay without stealing game focus and core autoclicker module.",
+          ],
+        },
+      ],
+    },
+    footer: {
+      tagline: `RobloxMacroSuite ${APP_VERSION} • Calm Obsidian`,
+      disclaimer:
+        "Independent external utility for Windows. Not affiliated with Roblox Corporation.",
+      download: "Download (.exe)",
+      github: "GitHub",
+      backToTop: "Top ↑",
+    },
   },
-  {
-    version: "v1.3.0",
-    date: "24.11.2026",
-    tag: "Автоматизация",
-    title: "VIP-Watchdog и восстановление сессии после краша",
-    changes: [
-      "Мониторинг разрывов соединения (267 / 277 / 278 / 279 / 529) и падений процесса RobloxPlayerBeta.exe.",
-      "Прямой запуск приватного сервера по URI roblox://placeId=...&linkCode=... с ожиданием загрузки карты.",
-      "Автоматический перезапуск Anti-AFK и макро-профиля после переподключения.",
-    ],
+  ru: {
+    meta: {
+      title: "RobloxMacroSuite v1.4.1 — Внешняя автоматизация Roblox для Windows",
+      description:
+        "Лёгкий внешний комплекс для автоматизации Roblox: Anti-AFK, запись макросов с Smooth Bezier, относительные координаты окна, автокликер и VIP-Watchdog через WinAPI SendInput.",
+    },
+    skipLink: "Перейти к основному содержимому",
+    nav: {
+      ariaLabel: "Основная навигация",
+      features: "Функции",
+      requirements: "Требования",
+      changelog: "Changelog",
+    },
+    header: {
+      downloadShort: `.exe ${APP_VERSION}`,
+      langToggleAria: "Переключить язык сайта",
+    },
+    hero: {
+      badgeArch: "Windows 10 & 11 • External WinAPI",
+      title: "Внешняя автоматизация Roblox без лишнего шума.",
+      subtitleBefore: "Лёгкий десктопный комплекс в тёмном интерфейсе ",
+      subtitleAccent: "Calm Obsidian",
+      subtitleMiddle:
+        ": умный Anti-AFK, запись макросов с кривыми Безье и относительными координатами, автокликер и VIP-Watchdog. Работает только через ",
+      subtitleCode: "SendInput",
+      subtitleAfter: " без чтения памяти.",
+      ctaDownload: "Скачать для Windows (.exe)",
+      ctaExplore: "Смотреть модули и интерфейс",
+      footnote: "Portable сборка PyInstaller • Исходный код открыт на GitHub • EN / RU",
+      telemetry: [
+        { label: "БЕЗОПАСНОСТЬ", value: "0 DLL / 0 Memory Read" },
+        { label: "КООРДИНАТЫ ОКНА", value: "0.0–1.0 (1080p / 2K / 4K)" },
+        { label: "ПОИСК ШАБЛОНОВ", value: "numpy + Region Snipper" },
+        { label: "ГЛОБАЛЬНЫЕ ХОТКЕИ", value: "F5 / F6 / F7 / F8 / F10" },
+      ],
+    },
+    featuresSection: {
+      eyebrow: "01 // МОДУЛИ АВТОМАТИЗАЦИИ",
+      title: "Четыре экрана. Одно компактное окно.",
+      subtitle:
+        "Переключайте вкладки слева или кликайте элементы внутри интерактивного окна Calm Obsidian — таймер, лог, шаги и язык синхронизируются в реальном времени.",
+      tablistAriaLabel: "Ключевые функции RobloxMacroSuite",
+      windowTag: "412×576 FRAMELESS",
+      uiThemeTag: "Calm Obsidian UI",
+      prevScreenAria: "Предыдущий экран окна",
+      nextScreenAria: "Следующий экран окна",
+      features: [
+        {
+          id: "anti-afk",
+          tabLabel: "Anti-AFK и Mini-HUD",
+          hotkey: "F10",
+          eyebrow: "ЗАЩИТА ОТ 20-МИНУТНОГО КИКА",
+          title: "Умный Anti-AFK без лишних прыжков",
+          summary:
+            "Таймер до 20-минутного таймаута Roblox с пресетами 15–180 с, авто-фокусом окна, выбором клавиш и опциональным Mini-HUD поверх игры.",
+          bullets: [
+            "3 режима активности: Случайная, Ping-Pong и Зум",
+            "Отправка скан-кодов клавиш только в активный процесс Roblox",
+            "Живой счётчик сессии, пресеты (Прыжок / Фарм / Пинг) и строка LOG",
+          ],
+          metrics: [
+            { label: "Лимит кика", value: "20:00" },
+            { label: "Интервал", value: "15–55 с" },
+            { label: "Хоткей", value: "F10" },
+          ],
+        },
+        {
+          id: "macro-bezier",
+          tabLabel: "Макросы и Smooth Bezier",
+          hotkey: "F6 / F7",
+          eyebrow: "АДАПТИВНЫЕ ПРОФИЛИ 1080P — 4K",
+          title: "Запись шагов и поиск по картинке",
+          summary:
+            "Относительные координаты клиентской области (0.0–1.0), плавные кривые Безье с джиттером ±15%, таблица шагов и Region Snipper для QTE.",
+          bullets: [
+            "Точная привязка GetClientRect + ClientToScreen для любого разрешения",
+            "Шаг поиска шаблона (+ Img) на numpy с Турбо-режимом и привязкой клавиши",
+            "Читаемые профили .json с base64-шаблонами и пакетным сдвигом пауз",
+          ],
+          metrics: [
+            { label: "Координаты", value: "0.0–1.0" },
+            { label: "Траектория", value: "Bezier + Jitter" },
+            { label: "Запись / Старт", value: "F6 / F7" },
+          ],
+        },
+        {
+          id: "autoclicker-watchdog",
+          tabLabel: "Утилиты и VIP-Watchdog",
+          hotkey: "F5",
+          eyebrow: "АВТОНОМНЫЙ ФАРМ 24/7",
+          title: "Автокликер и автореконнект при краше",
+          summary:
+            "Режимы Spam и Hold для ЛКМ/ПКМ с рандомизацией задержек, плюс мониторинг разрывов 267/277/278/279/529 и возврат на ваш VIP-сервер.",
+          bullets: [
+            "Интервал 45–85 мс с активацией Toggle или Hold-to-run и фильтром Roblox Only",
+            "Автоматический перезапуск RobloxPlayerBeta.exe через roblox:// URI",
+            "Возобновление Anti-AFK и выбранного макро-профиля после прогрузки",
+          ],
+          metrics: [
+            { label: "Коды ошибок", value: "267 / 277 / 279 / 529" },
+            { label: "Задержка клика", value: "45–85 мс" },
+            { label: "Активация", value: "F5" },
+          ],
+        },
+        {
+          id: "settings-hotkeys",
+          tabLabel: "Настройки, хоткеи и трей",
+          hotkey: "F8",
+          eyebrow: "ГИБКАЯ НАСТРОЙКА И ТРЕЙ",
+          title: "Глобальные хоткеи, Mini-HUD и обновления",
+          summary:
+            "Переназначение клавиш (F6–F10), закрепление окна поверх всех, сворачивание в трей, переключение языка EN/RU и проверка релизов GitHub.",
+          bullets: [
+            "Переназначение хоткеев в один клик и быстрый сброс Reset",
+            "Always on Top, сворачивание в трей и автозапуск Windows (HKCU)",
+            "Встроенная проверка обновлений с GitHub Releases и папка DATA",
+          ],
+          metrics: [
+            { label: "Языки", value: "EN / RU" },
+            { label: "Стоп всего", value: "F8" },
+            { label: "Версия", value: APP_VERSION },
+          ],
+        },
+      ],
+    },
+    requirementsSection: {
+      eyebrow: "02 // СИСТЕМНЫЕ ТРЕБОВАНИЯ И АРХИТЕКТУРА",
+      title: "Windows 10 / 11 без лишних зависимостей",
+      subtitleBefore: "Запускается из одного переносимого ",
+      subtitleCode: "RobloxMacroSuite.exe",
+      subtitleAfter: " или напрямую из Python 3.11+ исходников.",
+      envHeader: "Среда запуска",
+      requirements: [
+        {
+          label: "Операционная система",
+          value: "Windows 10 / 11 (64-bit)",
+          detail: "Нативный ввод через стандартный Windows API (SendInput)",
+        },
+        {
+          label: "Формат поставки",
+          value: "Portable .exe (~28 МБ)",
+          detail: "Без установщика — config.json и профили хранятся рядом с файлом",
+        },
+        {
+          label: "Архитектура ввода",
+          value: "100% External WinAPI",
+          detail: "Ноль DLL-инжектов, без чтения и модификации памяти клиента",
+        },
+        {
+          label: "Запуск из исходников",
+          value: "Python 3.11+ • PySide6",
+          detail: "Открытый код: pynput, mss, numpy и PyInstaller для сборки",
+        },
+      ],
+      hotkeysHeader: "Горячие клавиши",
+      hotkeysNote: "Настраиваются в UI",
+      hotkeys: [
+        { key: "F5", action: "Переключить или удерживать автокликер" },
+        { key: "F6", action: "Начать / остановить запись макроса" },
+        { key: "F7", action: "Запустить / поставить на паузу макрос" },
+        { key: "F8", action: "Остановить все активные задачи" },
+        { key: "F10", action: "Запустить / остановить Anti-AFK" },
+      ],
+      smartscreenTitle: "SmartScreen и UIPI на Windows",
+      smartscreenBefore:
+        "Так как это бесплатная open-source сборка без платного EV-сертификата, при первом запуске Windows SmartScreen может показать запрос: выберите ",
+      smartscreenAction: "«Подробнее» → «Выполнить в любом случае»",
+      smartscreenMid: " или соберите ",
+      smartscreenAfter:
+        " из исходников через build.bat. При блокировке ввода политикой UIPI запустите утилиту от имени администратора.",
+    },
+    changelogSection: {
+      eyebrow: "03 // ИСТОРИЯ РЕЛИЗОВ",
+      title: "Changelog",
+      expandAll: "Развернуть все",
+      collapseAll: "Свернуть все",
+      releases: [
+        {
+          version: "v1.4.1",
+          date: "01.12.2026",
+          tag: "Актуальный релиз",
+          title: "Относительные координаты, Region Snipper и автообновление",
+          defaultOpen: true,
+          changes: [
+            "Относительные координаты клиентской области (0.0–1.0) через GetClientRect + ClientToScreen для переносимости профилей между 1080p, 2K и 4K.",
+            "Встроенный инструмент выделения экрана (Region Snipper) и поиск шаблонов на numpy с Турбо-режимом и нажатием клавиши для QTE.",
+            "Встроенный автообновлятор с GitHub Releases и установка новой версии в один клик из вкладки «Настройки».",
+          ],
+        },
+        {
+          version: "v1.3.0",
+          date: "24.11.2026",
+          tag: "Автоматизация",
+          title: "VIP-Watchdog и восстановление сессии после краша",
+          changes: [
+            "Мониторинг разрывов соединения (267 / 277 / 278 / 279 / 529) и падений процесса RobloxPlayerBeta.exe.",
+            "Прямой запуск приватного сервера по URI roblox://placeId=...&linkCode=... с ожиданием загрузки карты.",
+            "Автоматический перезапуск Anti-AFK и макро-профиля после переподключения.",
+          ],
+        },
+        {
+          version: "v1.2.0",
+          date: "14.11.2026",
+          tag: "Движок ввода",
+          title: "Smooth Bezier, табличный редактор шагов и EN/RU",
+          changes: [
+            "Плавное перемещение курсора по кривым Безье с настраиваемым микро-джиттером.",
+            "Редактор шагов макроса с редактированием параметров и читаемыми .json-профилями.",
+            "Мгновенное переключение интерфейса между английским и русским языками (EN / RU).",
+          ],
+        },
+        {
+          version: "v1.0.0",
+          date: "02.11.2026",
+          tag: "Первый публичный релиз",
+          title: "Интерфейс Calm Obsidian, Anti-AFK и Mini-HUD",
+          changes: [
+            "Компактное тёмное окно 412×576 без системной рамки с живым индикатором статуса Roblox и сворачиванием в трей.",
+            "Anti-AFK с 3 режимами активности (Случайная, Ping-Pong, Зум) и глобальными хоткеями.",
+            "Плавающий Mini-HUD поверх окна игры без перехвата фокуса и базовый автокликер.",
+          ],
+        },
+      ],
+    },
+    footer: {
+      tagline: `RobloxMacroSuite ${APP_VERSION} • Calm Obsidian`,
+      disclaimer:
+        "Независимая внешняя утилита для Windows. Не связана с Roblox Corporation.",
+      download: "Скачать (.exe)",
+      github: "GitHub",
+      backToTop: "Наверх ↑",
+    },
   },
-  {
-    version: "v1.2.0",
-    date: "14.11.2026",
-    tag: "Движок ввода",
-    title: "Smooth Bezier, табличный редактор шагов и RU/EN",
-    changes: [
-      "Плавное перемещение курсора по кривым Безье с настраиваемым микро-джиттером.",
-      "Редактор шагов макроса с редактированием параметров по двойному клику и читаемыми .json-профилями.",
-      "Мгновенное переключение интерфейса между русским и английским языками (RU / EN).",
-    ],
-  },
-  {
-    version: "v1.0.0",
-    date: "02.11.2026",
-    tag: "Первый публичный релиз",
-    title: "Интерфейс Calm Obsidian, Anti-AFK и Mini-HUD",
-    changes: [
-      "Компактное тёмное окно 412×576 без системной рамки с живым индикатором статуса Roblox и сворачиванием в трей.",
-      "Anti-AFK с 3 режимами активности (Случайный, Ping-Pong, Safe Zoom) и глобальными хоткеями F6–F10.",
-      "Плавающий Mini-HUD поверх окна игры без перехвата фокуса и базовый автокликер.",
-    ],
-  },
-];
+};

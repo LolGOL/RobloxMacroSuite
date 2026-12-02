@@ -1,22 +1,27 @@
 "use client";
 
 import { useId, useState } from "react";
-import { CHANGELOG_RELEASES } from "@/data/suite";
+import { SITE_COPY } from "@/data/suite";
+import { useLocale } from "@/context/LocaleContext";
 
 export function ChangelogSection() {
   const headingId = useId();
+  const { locale } = useLocale();
+  const copy = SITE_COPY[locale].changelogSection;
+  const releases = copy.releases;
+
   const [openVersions, setOpenVersions] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(
-      CHANGELOG_RELEASES.map((release) => [release.version, Boolean(release.defaultOpen)])
+      releases.map((release) => [release.version, Boolean(release.defaultOpen)])
     )
   );
 
-  const allExpanded = CHANGELOG_RELEASES.every((r) => openVersions[r.version]);
+  const allExpanded = releases.every((r) => openVersions[r.version]);
 
   const toggleAll = () => {
     const nextValue = !allExpanded;
     setOpenVersions(
-      Object.fromEntries(CHANGELOG_RELEASES.map((release) => [release.version, nextValue]))
+      Object.fromEntries(releases.map((release) => [release.version, nextValue]))
     );
   };
 
@@ -29,13 +34,13 @@ export function ChangelogSection() {
       <div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="font-mono text-[11px] uppercase tracking-[0.08em] text-ink-muted">
-            03 // ИСТОРИЯ РЕЛИЗОВ
+            {copy.eyebrow}
           </p>
           <h2
             id={headingId}
             className="mt-2 font-display text-2xl font-medium tracking-[-0.025em] text-ink-primary sm:text-3xl"
           >
-            Changelog
+            {copy.title}
           </h2>
         </div>
 
@@ -45,12 +50,12 @@ export function ChangelogSection() {
           onClick={toggleAll}
           className="inline-flex min-h-9 self-start items-center rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-elevated px-3.5 py-1.5 font-mono text-xs text-ink-primary transition-[background-color,border-color] duration-[110ms] ease-[var(--ease-snap)] hover:border-[var(--border-active)] hover:bg-interactive active:scale-[0.98] sm:self-auto"
         >
-          {allExpanded ? "Свернуть все" : "Развернуть все"}
+          {allExpanded ? copy.collapseAll : copy.expandAll}
         </button>
       </div>
 
       <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-section)] border border-[var(--border-subtle)] bg-canvas">
-        {CHANGELOG_RELEASES.map((release) => {
+        {releases.map((release) => {
           const isOpen = Boolean(openVersions[release.version]);
 
           return (
