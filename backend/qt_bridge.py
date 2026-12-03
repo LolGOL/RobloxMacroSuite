@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-from typing import Any
+from typing import Any, Callable
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
@@ -73,6 +73,7 @@ class BackendController(QObject):
     robloxStateChanged = Signal(str)
     inactivityUpdated = Signal(float)
     watchdogStatusChanged = Signal(str)
+    _mainThreadCallRequested = Signal(object)
 
     def __init__(self, service: MacroSuiteService | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -91,6 +92,7 @@ class BackendController(QObject):
             on_uipi_blocked=self.uipiBlocked.emit,
             on_hotkey_triggered=self.hotkeyTriggered.emit,
             on_roblox_action=self._emit_inactivity_now,
+            dispatch_to_main=self._dispatch_to_main_thread,
         )
         self.service = service if service is not None else MacroSuiteService(callbacks=callbacks)
         if service is not None:
@@ -108,6 +110,10 @@ class BackendController(QObject):
 
         self.hotkeyTriggered.connect(self._on_hotkey_action, Qt.ConnectionType.QueuedConnection)
         self.recordingFinished.connect(self._on_recording_finished_cleanup, Qt.ConnectionType.QueuedConnection)
+        self._mainThreadCallRequested.connect(
+            self._execute_on_main_thread,
+            Qt.ConnectionType.QueuedConnection,
+        )
 
     def start(self) -> None:
         self.service.load_initial_profile()
@@ -119,8 +125,19 @@ class BackendController(QObject):
     def shutdown(self) -> None:
         self._drain_timer.stop()
         self._monitor.stop()
-        self._monitor.wait(1000)
         self.service.shutdown()
+        self._monitor.wait(1000)
+
+    def _dispatch_to_main_thread(self, fn: Callable[[], None]) -> None:
+        if QThread.currentThread() == self.thread():
+            fn()
+        else:
+            self._mainThreadCallRequested.emit(fn)
+
+    @Slot(object)
+    def _execute_on_main_thread(self, fn: object) -> None:
+        if callable(fn):
+            fn()
 
     def _enqueue_recorded_step(self, step: dict[str, Any], _idx: int) -> None:
         self._recorded_queue.put(step)
@@ -169,7 +186,13 @@ class BackendController(QObject):
     @Slot()
     def toggle_recording(self) -> None:
         if self.service.is_recording:
+            self._drain_timer.stop()
             self.service.stop_recording()
+            while not self._recorded_queue.empty():
+                try:
+                    self._recorded_queue.get_nowait()
+                except queue.Empty:
+                    break
             return
         while not self._recorded_queue.empty():
             try:

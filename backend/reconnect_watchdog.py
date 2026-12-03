@@ -337,12 +337,22 @@ class ReconnectWatchdog:
         btn_y = top + height // 2 + 55
 
         def _do_click() -> bool:
+            if self._stop_event.is_set():
+                return False
             if not win_input.move_mouse(btn_x, btn_y):
                 return False
-            time.sleep(0.06)
-            return win_input.mouse_click("left", btn_x, btn_y)
+            if self._stop_event.wait(0.06):
+                return False
+            if not win_input.mouse_down("left", btn_x, btn_y):
+                return False
+            interrupted = False
+            try:
+                interrupted = self._stop_event.wait(0.04)
+            finally:
+                up_ok = win_input.mouse_up("left", btn_x, btn_y)
+            return (not interrupted) and up_ok
 
-        if not win_input.focus_roblox_and_run(_do_click):
+        if not win_input.focus_roblox_and_run(_do_click, stop_event=self._stop_event):
             return False
 
         # Wait briefly and check if the disconnect modal cleared

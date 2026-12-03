@@ -198,6 +198,7 @@ class GlobalHotkeyService:
         hold_callbacks: dict[str, tuple[Callable[[], None], Callable[[], None]]] | None = None,
     ) -> None:
         with self._lock:
+            self._stop_locked()
             self._bindings = {k: normalize_hotkey(v) for k, v in bindings.items() if normalize_hotkey(v)}
             if hold_callbacks is not None:
                 self._hold_callbacks = dict(hold_callbacks)

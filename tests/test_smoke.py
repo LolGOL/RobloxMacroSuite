@@ -483,6 +483,7 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(paths.get_app_dir(), Path(r"C:\Users\user\AppData\Roaming\RobloxMacroSuite"))
 
     def test_ignored_keys_with_modifiers_and_dangling_cleanup(self) -> None:
+        from pynput import keyboard as pynput_kb, mouse as pynput_mouse
         from backend.service import MacroSuiteService
         from core.config_manager import ConfigManager
         from core.profile_manager import ProfileManager
@@ -495,20 +496,46 @@ class SmokeTests(unittest.TestCase):
             svc = MacroSuiteService(config_manager=cm, profile_manager=ProfileManager(tmp_path / "profiles"))
 
             ignored = svc._ignored_keys_from_hotkeys()
-            self.assertTrue({"f6", "f7", "f8", "ctrl", "ctrl_l", "ctrl_r", "alt", "alt_l", "shift", "shift_l"}.issubset(ignored))
+            self.assertIn("ctrl+f6", ignored)
+            self.assertIn("alt+shift+f7", ignored)
+            self.assertIn("f8", ignored)
+            self.assertTrue({"ctrl", "ctrl_l", "alt", "alt_l", "shift", "shift_l"}.isdisjoint(ignored))
+
+            rec_combo = MacroRecorder(ignored_keys=ignored)
+            with rec_combo._lock:
+                rec_combo._recording = True
+            with mock.patch("core.recorder.resolve_scan_code", return_value=(0x1D, False)):
+                rec_combo._on_key_press(pynput_kb.Key.ctrl_l)
+                rec_combo._on_key_press(pynput_kb.Key.f6)
+                rec_combo._on_key_release(pynput_kb.Key.f6)
+                rec_combo._on_key_release(pynput_kb.Key.ctrl_l)
+            combo_steps = rec_combo.stop()
+            self.assertEqual([s["key"] for s in combo_steps], ["ctrl_l", "ctrl_l"])
+            self.assertEqual([s["type"] for s in combo_steps], ["key_down", "key_up"])
 
         rec = MacroRecorder(ignored_keys={"f6"})
         with rec._lock:
             rec._recording = True
-            rec._pressed_keys = {"ctrl_l"}
+            rec._pressed_keys = {"ctrl_l", "w"}
             rec._steps = [
-                {"type": "key_down", "key": "w", "scan_code": 0x11, "delay": 0.0},
-                {"type": "key_up", "key": "w", "scan_code": 0x11, "delay": 0.1},
-                {"type": "key_down", "key": "ctrl_l", "scan_code": 0x1D, "delay": 0.05},
+                {"type": "key_down", "key": "w", "scan_code": 0x11, "extended": False, "delay": 0.0},
+                {"type": "mouse_down", "button": "left", "coord_mode": "screen_abs", "x": 100, "y": 200, "delay": 0.05},
+                {"type": "key_down", "key": "ctrl_l", "scan_code": 0x1D, "extended": False, "delay": 0.05},
             ]
-        cleaned = rec.stop()
-        self.assertEqual(len(cleaned), 2)
-        self.assertNotIn("ctrl_l", [s.get("key") for s in cleaned])
+        closed = rec.stop()
+        self.assertEqual(len(closed), 6)
+        self.assertEqual(
+            [(s["type"], s.get("key") or s.get("button")) for s in closed[3:]],
+            [("mouse_up", "left"), ("key_up", "ctrl_l"), ("key_up", "w")],
+        )
+        # Ensure real mouse_click also tracks/closes cleanly
+        rec2 = MacroRecorder(ignored_keys={"f6"})
+        with rec2._lock:
+            rec2._recording = True
+        with mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=None):
+            rec2._on_mouse_click(50, 60, pynput_mouse.Button.right, True)
+        closed2 = rec2.stop()
+        self.assertEqual([(s["type"], s["button"]) for s in closed2], [("mouse_down", "right"), ("mouse_up", "right")])
 
     def test_recorder_mouse_move_threshold_and_relative_mode(self) -> None:
         from core.recorder import MacroRecorder
@@ -2123,7 +2150,7 @@ class SmokeTests(unittest.TestCase):
         )
         from core.version import APP_VERSION, GITHUB_REPO
 
-        self.assertEqual(APP_VERSION, "1.4.1")
+        self.assertEqual(APP_VERSION, "1.4.2")
         self.assertEqual(GITHUB_REPO, "LolGOL/RobloxMacroSuite")
 
         self.assertTrue(is_newer_version("v1.4.1", "1.4.0"))
@@ -2655,6 +2682,232 @@ class SmokeTests(unittest.TestCase):
         set_language("en")
         self.assertEqual(wd.status_summary, "Disabled")
         set_language("ru")
+
+    def test_review_fixes_watchdog_hotkeys_recorder_player_and_shutdown(self) -> None:
+        import threading
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from backend.hotkeys import GlobalHotkeyService
+        from backend.qt_bridge import BackendController
+        from backend.reconnect_watchdog import ReconnectWatchdog
+        from backend.service import MacroSuiteService
+        from core import roblox_detector
+        from core.config_manager import ConfigManager
+        from core.player import MacroPlayer
+        from core.profile_manager import ProfileManager
+        from core.recorder import MacroRecorder
+        from ui.app import RobloxMacroApp
+
+        app = QApplication.instance() or QApplication([])
+
+        # 1. _try_soft_reconnect_click uses mouse_down/mouse_up and passes stop_event
+        wd = ReconnectWatchdog(get_config=lambda: {"enabled": True}, get_inactivity_elapsed=lambda: 0.0)
+        events: list[str] = []
+
+        def fake_focus(fn, stop_event=None):
+            self.assertIs(stop_event, wd._stop_event)
+            return fn()
+
+        with (
+            mock.patch("core.roblox_detector.get_roblox_window_rect", return_value=(100, 100, 900, 700)),
+            mock.patch("core.roblox_detector.get_roblox_state", return_value=roblox_detector.RobloxState.FOREGROUND),
+            mock.patch("core.win_input.focus_roblox_and_run", side_effect=fake_focus),
+            mock.patch("core.win_input.move_mouse", return_value=True),
+            mock.patch("core.win_input.mouse_down", side_effect=lambda *_a, **_kw: events.append("down") or True),
+            mock.patch("core.win_input.mouse_up", side_effect=lambda *_a, **_kw: events.append("up") or True),
+            mock.patch("backend.reconnect_watchdog.is_disconnect_banner_visible", return_value=False),
+            mock.patch.object(wd._stop_event, "wait", return_value=False),
+        ):
+            self.assertTrue(wd._try_soft_reconnect_click())
+        self.assertEqual(events, ["down", "up"])
+
+        # 2. update_hotkey allows anti_afk and GlobalHotkeyService releases active holds before replacing callbacks
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            pm = ProfileManager(tmp_path / "profiles")
+            svc = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            ok, _msg = svc.update_hotkey("anti_afk", "ctrl+f10")
+            self.assertTrue(ok)
+            self.assertEqual(svc.hotkeys["anti_afk"], "ctrl+f10")
+
+            # Watchdog restores autoclicker and dispatches via GUI thread when wrapped by BackendController
+            ctrl = BackendController(service=svc)
+            svc.reconnect_config["auto_start_afk"] = False
+            svc.reconnect_config["auto_start_macro"] = False
+            with (
+                mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, return_value=False),
+                mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, return_value=False),
+                mock.patch.object(type(svc.autoclicker), "is_running", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
+                mock.patch.object(svc.autoclicker, "stop"),
+                mock.patch.object(svc, "start_autoclicker", return_value=True) as clk_resume_mock,
+            ):
+                svc._handle_watchdog_before_relaunch()
+                done_ev = threading.Event()
+
+                def run_in_worker() -> None:
+                    svc._handle_watchdog_reconnected()
+                    done_ev.set()
+
+                t = threading.Thread(target=run_in_worker)
+                t.start()
+                t.join(timeout=2.0)
+                self.assertTrue(done_ev.is_set())
+                app.processEvents()
+                clk_resume_mock.assert_called_once()
+
+            # BackendController.toggle_recording stops _drain_timer on stop
+            with (
+                mock.patch("core.recorder.keyboard.Listener", return_value=mock.MagicMock()),
+                mock.patch("core.recorder.mouse.Listener", return_value=mock.MagicMock()),
+                mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=None),
+            ):
+                ctrl.toggle_recording()
+                self.assertTrue(ctrl._drain_timer.isActive())
+                ctrl.toggle_recording()
+                self.assertFalse(ctrl._drain_timer.isActive())
+            ctrl.shutdown()
+
+            # shutdown() stops hotkeys first and signals all workers before joining
+            call_order: list[tuple[str, object]] = []
+            svc2 = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            with (
+                mock.patch.object(svc2.hotkey_service, "stop", side_effect=lambda: call_order.append(("hotkeys", None))),
+                mock.patch.object(svc2.watchdog, "stop", side_effect=lambda wait=False, **_kw: call_order.append(("wd", wait))),
+                mock.patch.object(svc2.autoclicker, "stop", side_effect=lambda wait=False, **_kw: call_order.append(("ac", wait))),
+                mock.patch.object(svc2.player, "stop", side_effect=lambda wait=False, **_kw: call_order.append(("pl", wait))),
+                mock.patch.object(svc2.anti_afk, "stop", side_effect=lambda wait=False, **_kw: call_order.append(("afk", wait))),
+            ):
+                svc2.shutdown()
+            self.assertEqual(call_order[0], ("hotkeys", None))
+            self.assertEqual([w for _name, w in call_order[1:5]], [False, False, False, False])
+            self.assertEqual([w for _name, w in call_order[5:9]], [True, True, True, True])
+
+        released_holds: list[str] = []
+        with (
+            mock.patch("backend.hotkeys.keyboard.GlobalHotKeys", return_value=mock.MagicMock()),
+            mock.patch("backend.hotkeys.keyboard.Listener", return_value=mock.MagicMock()),
+        ):
+            hs = GlobalHotkeyService(
+                bindings={"autoclicker": "f9"},
+                callbacks={},
+                hold_callbacks={"autoclicker": (lambda: None, lambda: released_holds.append("released"))},
+            )
+            hs.start()
+            hs._active_holds.add("autoclicker")
+            hs.update_bindings({"autoclicker": "f9"}, hold_callbacks={})
+            self.assertEqual(released_holds, ["released"])
+            hs.stop()
+
+        # 3. is_roblox_active avoids CreateToolhelp32Snapshot; _on_mouse_move avoids direct get_roblox_client_rect
+        with (
+            mock.patch.object(roblox_detector, "is_roblox_foreground", return_value=False),
+            mock.patch.object(roblox_detector, "_iter_roblox_pids", side_effect=AssertionError("snapshot called")),
+        ):
+            self.assertFalse(roblox_detector.is_roblox_active())
+
+        rec = MacroRecorder(move_sample_interval=0.0, move_min_distance=4, relative_mouse_mode=False)
+        with (
+            mock.patch("core.recorder.keyboard.Listener", return_value=mock.MagicMock()),
+            mock.patch("core.recorder.mouse.Listener", return_value=mock.MagicMock()),
+            mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=(0, 0, 1000, 1000)) as rect_mock,
+        ):
+            rec.start()
+            calls_after_start = rect_mock.call_count
+            rec._on_mouse_move(500, 500)
+            rec._on_mouse_move(520, 520)
+            self.assertEqual(rect_mock.call_count, calls_after_start)
+            rec.stop()
+
+        # 4. MacroPlayer._run releases held inputs on step exception and wait_pixel/wait_for_template compensate pause time
+        player = MacroPlayer()
+        released_on_err: list[str] = []
+        err_steps = [
+            {"type": "key_down", "key": "w", "scan_code": 0x11, "extended": False, "delay": 0.0},
+            {"type": "mouse_move", "x": "bad_int", "y": 10, "delay": 0.0},
+        ]
+        with (
+            mock.patch("core.win_input.key_down", return_value=True),
+            mock.patch("core.win_input.key_up", side_effect=lambda key_name=None, **_kw: released_on_err.append(str(key_name)) or True),
+        ):
+            player.start(steps=err_steps, loops=1, require_roblox=False)
+            if player._thread is not None:
+                player._thread.join(timeout=2.0)
+        self.assertIn("w", released_on_err)
+
+        # wait_pixel pause compensation: fake clock advances by 2.0s during pause, timeout is 0.5s, pixel matches after pause
+        fake_now = [0.0]
+
+        def fake_perf() -> float:
+            return fake_now[0]
+
+        pause_calls = [0]
+
+        def fake_wait_inactive(_req) -> bool:
+            pause_calls[0] += 1
+            if pause_calls[0] == 1:
+                fake_now[0] += 2.0
+            return True
+
+        pixel_calls = [0]
+
+        def fake_pixel(_x: int, _y: int) -> tuple[int, int, int]:
+            pixel_calls[0] += 1
+            return (0, 0, 0) if pixel_calls[0] == 1 else (255, 0, 0)
+
+        p2 = MacroPlayer()
+        with (
+            mock.patch("core.player.time.perf_counter", side_effect=fake_perf),
+            mock.patch.object(p2, "_wait_if_roblox_inactive", side_effect=fake_wait_inactive),
+            mock.patch("core.pixel_trigger.get_pixel_rgb", side_effect=fake_pixel),
+        ):
+            ok_px, stop_px = p2._execute_wait_pixel(
+                {"type": "wait_pixel", "x": 10, "y": 10, "rgb": [255, 0, 0], "timeout_sec": 0.5, "on_timeout": "stop"},
+                require_roblox=True,
+            )
+            self.assertTrue(ok_px)
+            self.assertFalse(stop_px)
+
+        # wait_for_template pause compensation
+        pause_calls[0] = 0
+        fake_now[0] = 0.0
+        tpl_calls = [0]
+
+        def fake_find_tpl(_tpl, threshold=0.85):
+            tpl_calls[0] += 1
+            return None if tpl_calls[0] == 1 else (100, 100, 0.99)
+
+        with (
+            mock.patch("core.player.time.perf_counter", side_effect=fake_perf),
+            mock.patch.object(p2, "_wait_if_roblox_inactive", side_effect=fake_wait_inactive),
+            mock.patch("core.vision.find_template_on_screen", side_effect=fake_find_tpl),
+        ):
+            match, stopped = p2._wait_for_template(object(), threshold=0.85, timeout_sec=0.5, require_roblox=True, poll_interval=0.01)
+            self.assertEqual(match, (100, 100, 0.99))
+            self.assertFalse(stopped)
+
+        # 5. RobloxMacroApp.closeEvent closes ManualStepOverlay (_picker / _snipper)
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            cm = ConfigManager(tmp_path / "config.json")
+            pm = ProfileManager(tmp_path / "profiles")
+            svc3 = MacroSuiteService(config_manager=cm, profile_manager=pm)
+            ctrl3 = BackendController(service=svc3)
+            with (
+                mock.patch.object(svc3, "start_hotkeys"),
+                mock.patch.object(ctrl3._monitor, "start"),
+            ):
+                win = RobloxMacroApp(controller=ctrl3)
+                with (
+                    mock.patch.object(win.manual_overlay, "close_overlay") as close_ov_mock,
+                    mock.patch.object(win.manual_overlay._picker, "close") as close_pick_mock,
+                    mock.patch.object(win.manual_overlay._snipper, "close") as close_snip_mock,
+                ):
+                    win.quit_application()
+                    app.processEvents()
+                close_ov_mock.assert_called_once()
+                close_pick_mock.assert_called_once()
+                close_snip_mock.assert_called_once()
 
 
 if __name__ == "__main__":

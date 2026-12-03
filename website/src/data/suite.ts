@@ -1,7 +1,7 @@
 export const RELEASES_URL =
   "https://github.com/LolGOL/RobloxMacroSuite/releases/latest";
 export const REPO_URL = "https://github.com/LolGOL/RobloxMacroSuite";
-export const APP_VERSION = "v1.4.1";
+export const APP_VERSION = "v1.4.2";
 
 export type Locale = "en" | "ru";
 
@@ -118,7 +118,7 @@ export interface SiteCopy {
 export const SITE_COPY: Record<Locale, SiteCopy> = {
   en: {
     meta: {
-      title: "RobloxMacroSuite v1.4.1 — External Roblox Automation for Windows",
+      title: "RobloxMacroSuite v1.4.2 — External Roblox Automation for Windows",
       description:
         "Lightweight external Roblox automation suite in Calm Obsidian UI: Anti-AFK, Smooth Bezier macro recorder with relative coordinates, autoclicker, and VIP-Watchdog via WinAPI SendInput.",
     },
@@ -294,11 +294,22 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       collapseAll: "Collapse all",
       releases: [
         {
+          version: "v1.4.2",
+          date: "2026-12-03",
+          tag: "Latest release",
+          title: "Stability, thread safety & WinAPI performance",
+          defaultOpen: true,
+          changes: [
+            "Fixed Watchdog soft-reconnect click crash, Anti-AFK hotkey rebinding, and Hold → Toggle autoclicker hold release.",
+            "Routed Watchdog resume callbacks safely to the main Qt thread, guarded shared state with _state_lock, and restored active autoclicker on reconnect.",
+            "Moved heavy EnumWindows calls out of the low-level mouse hook into a 150 ms cache, avoided full process snapshots on foreground checks, and closed dangling inputs on recorder stop / step errors.",
+          ],
+        },
+        {
           version: "v1.4.1",
           date: "2026-12-01",
-          tag: "Latest release",
+          tag: "Vision & Coords",
           title: "Relative coordinates, Region Snipper & auto-updater",
-          defaultOpen: true,
           changes: [
             "Relative client-area coordinates (0.0–1.0) via GetClientRect + ClientToScreen so profiles stay portable across 1080p, 2K, and 4K.",
             "Built-in Region Snipper and numpy template matching with Turbo mode and key binding for QTE prompts.",
@@ -351,7 +362,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
   },
   ru: {
     meta: {
-      title: "RobloxMacroSuite v1.4.1 — Внешняя автоматизация Roblox для Windows",
+      title: "RobloxMacroSuite v1.4.2 — Внешняя автоматизация Roblox для Windows",
       description:
         "Лёгкий внешний комплекс для автоматизации Roblox: Anti-AFK, запись макросов с Smooth Bezier, относительные координаты окна, автокликер и VIP-Watchdog через WinAPI SendInput.",
     },
@@ -527,11 +538,22 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       collapseAll: "Свернуть все",
       releases: [
         {
+          version: "v1.4.2",
+          date: "03.12.2026",
+          tag: "Актуальный релиз",
+          title: "Стабильность, потокобезопасность и оптимизация WinAPI",
+          defaultOpen: true,
+          changes: [
+            "Исправлено падение при soft-reconnect клике Watchdog, переназначение хоткея Anti-AFK и залипание кнопки при переключении автокликера Hold → Toggle.",
+            "Вызовы Watchdog переведены в основной поток Qt, общее состояние защищено _state_lock, а активный автокликер автоматически восстанавливается после реконнекта.",
+            "Вызов EnumWindows вынесен из низкоуровневого хука мыши в кэш (~150 мс), проверка активности Roblox не снимает снапшот процессов ОС, а рекордер закрывает все незавершённые key_down / mouse_down.",
+          ],
+        },
+        {
           version: "v1.4.1",
           date: "01.12.2026",
-          tag: "Актуальный релиз",
+          tag: "Зрение и координаты",
           title: "Относительные координаты, Region Snipper и автообновление",
-          defaultOpen: true,
           changes: [
             "Относительные координаты клиентской области (0.0–1.0) через GetClientRect + ClientToScreen для переносимости профилей между 1080p, 2K и 4K.",
             "Встроенный инструмент выделения экрана (Region Snipper) и поиск шаблонов на numpy с Турбо-режимом и нажатием клавиши для QTE.",

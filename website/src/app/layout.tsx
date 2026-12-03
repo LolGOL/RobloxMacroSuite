@@ -15,7 +15,7 @@ export const metadata: Metadata = {
   title: SITE_COPY.en.meta.title,
   description: SITE_COPY.en.meta.description,
   openGraph: {
-    title: "RobloxMacroSuite v1.4.1 — Calm Obsidian Utility",
+    title: "RobloxMacroSuite v1.4.2 — Calm Obsidian Utility",
     description: SITE_COPY.en.meta.description,
     type: "website",
     locale: "en_US",

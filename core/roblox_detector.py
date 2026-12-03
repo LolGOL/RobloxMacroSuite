@@ -222,11 +222,19 @@ def get_roblox_state() -> RobloxState:
 
 def is_roblox_active() -> bool:
     """Return True when Roblox is the active foreground window."""
-    return get_roblox_state() == RobloxState.FOREGROUND
+    return is_roblox_foreground()
 
 
 def find_roblox_window() -> int | None:
     """Find a visible top-level window belonging to RobloxPlayerBeta.exe or UWP Roblox."""
+    fg_hwnd = int(user32.GetForegroundWindow() or 0)
+    if fg_hwnd and user32.IsWindowVisible(fg_hwnd):
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(pid))
+        exe_path = get_process_path_by_pid(int(pid.value))
+        if _is_roblox_window_match(exe_path, fg_hwnd):
+            return fg_hwnd
+
     matches: list[tuple[int, bool]] = []
 
     def _enum_cb(hwnd: int, _lparam: int) -> bool:

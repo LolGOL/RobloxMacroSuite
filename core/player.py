@@ -343,8 +343,10 @@ class MacroPlayer:
         start_ts = time.perf_counter()
 
         while not self._stop_event.is_set():
+            pause_t0 = time.perf_counter()
             if not self._wait_if_roblox_inactive(require_roblox):
                 return False, True
+            start_ts += time.perf_counter() - pause_t0
 
             resolved, used_fallback = self._resolve_step_coordinates(
                 step,
@@ -413,8 +415,10 @@ class MacroPlayer:
         """Poll screen for template_rgb up to timeout_sec. Returns (match_or_None, stopped)."""
         start_ts = time.perf_counter()
         while not self._stop_event.is_set():
+            pause_t0 = time.perf_counter()
             if not self._wait_if_roblox_inactive(require_roblox):
                 return None, True
+            start_ts += time.perf_counter() - pause_t0
             try:
                 match = vision.find_template_on_screen(template_rgb, threshold=threshold)
             except Exception as exc:
@@ -743,6 +747,7 @@ class MacroPlayer:
                                 self.on_step(idx, cycle)
                         except Exception as exc:
                             logger.warning("Skipping malformed macro step #%d (%s): %s", idx, step.get("type"), exc)
+                            self._release_all_inputs()
                             continue
         finally:
             self._release_all_inputs()

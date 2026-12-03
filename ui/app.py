@@ -358,6 +358,10 @@ class RobloxMacroApp(QMainWindow):
             self.hide_to_tray()
             return
 
+        if hasattr(self, "manual_overlay"):
+            self.manual_overlay.close_overlay()
+            self.manual_overlay._picker.close()
+            self.manual_overlay._snipper.close()
         self.settings_tab.shutdown_workers()
         self.controller.shutdown()
         if hasattr(self, "hud_overlay"):

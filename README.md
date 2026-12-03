@@ -56,17 +56,36 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 
 ## ✨ Key Features
 
-* **Window-Relative Coordinates (`0.0–1.0`):** Records mouse actions and pixel checks relative to the inner Roblox client area (`GetClientRect` + `ClientToScreen`), ignoring Windows titlebar offsets. Share `.json` profiles across `1080p`, `2K`, `4K`, or windowed modes without broken clicks (with full backward compatibility for legacy absolute coordinates).
+* **Window-Relative Coordinates (`0.0–1.0`) & Roblox Window Detector:** Records mouse actions and pixel checks relative to the inner Roblox client area (`GetClientRect` + `ClientToScreen`), ignoring Windows titlebar offsets. Uses fast `GetForegroundWindow()` active checks and background `client_rect` caching (~150 ms) so low-level hooks never stutter. Share `.json` profiles across `1080p`, `2K`, `4K`, or windowed modes (with full backward compatibility for legacy absolute coordinates).
+* **Smart Macro Recorder & Player:** Combo-aware hotkey filtering (allows recording standalone `Ctrl` / `Shift` / `Alt` modifiers), automatic cleanup of dangling `key_down` / `mouse_down` events on stop, pause-compensated `wait_pixel` / `wait_image` timeouts across Alt+Tab, and automatic held-input release on stop or step errors.
 * **Screen Region Snipper & Fast Template Matching:** Built-in `Win+Shift+S`-style screen snipper and lightweight `numpy` Normalized Cross-Correlation (`NCC`) vision engine — zero OpenCV bloat. Use **`Find & Click Image`** (`click_image`, with optional **Turbo / Instant mode** or **Keyboard Keypress** trigger for fast QTEs) and **`Wait for Image`** (`wait_image`). Templates are embedded as `base64` directly inside your `.json` profile.
-* **Built-In GitHub Auto-Updater:** Check for new releases, inspect changelogs, and download & install verified `.exe` updates right from the **Settings** tab without manually hunting for files.
-* **VIP Server & Crash Watchdog:** Monitors Roblox logs (`Error 267 / 277 / 278 / 279 / 529`) and process health. Automatically relaunches closed or disconnected clients straight into your private VIP server (`roblox://placeId=...&linkCode=...`), waits for map loading, and resumes your active Macro and Anti-AFK routines.
+* **Auto-Clicker (`Hold` & `Toggle` Modes):** Supports mouse buttons (`Left`, `Right`, `Middle`, `X1`, `X2`) and keyboard keys with randomized intervals, spam or continuous hold actions, and clean mode switching (`Hold` ↔ `Toggle`).
+* **Smart Anti-AFK:** Built-in 20-minute kick countdown, ready-to-use presets, and 3 activity modes (*Random Key*, *Ping-Pong*, *Safe Zoom*) with optional auto-focus.
+* **VIP Server & Crash Watchdog:** Monitors Roblox logs (`Error 267 / 277 / 278 / 279 / 529`), disconnect modal banners, and process health. Supports soft-reconnect clicks or full client relaunch straight into your private VIP server (`roblox://placeId=...&linkCode=...`), resuming your active Macro, Anti-AFK, and Auto-Clicker safely on the GUI thread.
 * **Humanized Bezier Mouse Movement:** Smooth, organic cursor trajectories with micro-jitter and variable speed instead of robotic instant teleports.
-* **Visual Step Editor & Mini-HUD:** Edit delays, coordinates, thresholds, and image steps (double-click any row or use `+ Img`), plus an always-on-top compact Mini-HUD overlay.
-* **Bilingual UI (`EN / RU`):** Instant on-the-fly language switching without restarting the app.
+* **Visual Step Editor, Mini-HUD & Built-In Auto-Updater:** Edit delays, coordinates, thresholds, and image steps (double-click any row or use `+ Img`), monitor status via the floating Mini-HUD, switch between `EN / RU` on the fly, and install verified GitHub `.exe` updates from the **Settings** tab.
+
+---
+
+## 🚀 Release v1.4.2 — Stability, Thread-Safety & WinAPI Optimizations
+
+### 🛠 Critical Bugfixes
+* **Watchdog Soft-Reconnect:** fixed an `AttributeError` crash during soft-reconnect clicks by replacing the invalid call with a proper `mouse_down` / `mouse_up` sequence respecting `stop_event`.
+* **Anti-AFK Hotkey Binding:** fixed `svc.unknown_action` when rebinding the Anti-AFK hotkey in the Settings tab.
+* **Autoclicker State Leak:** fixed stuck mouse/key holds when switching activation modes (`Hold` → `Toggle`) mid-press.
+* **Macro Recorder:** ensured all dangling `key_down` / `mouse_down` events are closed on recording stop, and fixed hotkey filtering so combo shortcuts (e.g., `Ctrl+F6`) no longer block standalone modifier keys.
+* **Clean Shutdown:** forced `ManualStepOverlay` (`_picker` / `_snipper`) cleanup on window close to prevent lingering `mss` screen-capture timers.
+
+### ⚡ Thread Safety & Performance
+* **Watchdog / GUI Synchronization:** routed `ReconnectWatchdogThread` callbacks safely to the main Qt thread, guarded shared state with `_state_lock`, and restored active autoclicker state after reconnection.
+* **WinAPI Hook Optimization:** removed heavy `EnumWindows` / `OpenProcess` calls from the low-level mouse move hook in favor of lightweight background rect caching (~150 ms), and switched active-window polling away from full process snapshots.
+* **Pause & Error Resilience:** adjusted `wait_pixel` and `wait_for_template` timeout tracking across focus-loss pauses, ensured `_release_all_inputs()` runs on step errors, and stopped `_drain_timer` cleanly when recording finishes.
+
+---
 
 ## 🆚 Why Roblox Macro Suite vs. TinyTask?
 
-| Feature | TinyTask | Roblox Macro Suite `v1.4.1` |
+| Feature | TinyTask | Roblox Macro Suite `v1.4.2` |
 | :--- | :---: | :---: |
 | **Window-Relative Coords (Multi-Resolution)** | ❌ Fixed screen pixels | ✅ Auto-scales to any window size |
 | **Image Search + Turbo / Keypress Triggers** | ❌ | ✅ Built-in Region Snipper + `base64` templates |
