@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="640" viewBox="0 0 1280 640">
+  <rect width="1280" height="640" fill="#111215"/>
+  <rect x="758" y="32" width="454" height="576" rx="32" fill="#181e20" stroke="#315047" stroke-width="2"/>
+  <image x="785" y="40" width="400" height="560" xlink:href="../screenshots/editor.png"/>
+  <image x="68" y="104" width="108" height="108" xlink:href="../../assets/icon.png"/>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <text x="68" y="306" font-size="69" letter-spacing="-2" font-weight="700" fill="#f1f4f6">RobloxMacroSuite</text>
+    <text x="72" y="374" font-size="41" font-weight="600" fill="#34d399">Record. Edit. Automate.</text>
+    <path d="M74 423h64" stroke="#10b981" stroke-width="4"/>
+    <g fill="#c3cbd4" font-size="29">
+      <text x="72" y="479">Windows macro recorder for Roblox</text>
+      <text x="72" y="522">Visual editor, profiles and screen triggers</text>
+    </g>
+  </g>
+</svg>

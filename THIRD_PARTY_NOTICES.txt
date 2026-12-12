@@ -1,0 +1,56 @@
+RobloxMacroSuite | Third-party notices
+======================================
+
+This application uses Qt, PySide6 Essentials and Shiboken6 (The Qt Company
+Ltd. and contributors) under the GNU Lesser General Public License v3,
+and pynput (Copyright (C) 2015-2024 Moses Palmér) under LGPL v3 or later.
+These libraries and their use are covered by the LGPL. Read LGPL-3.0.txt
+and GPL-3.0.txt in licenses/. These notices assign no license to
+RobloxMacroSuite. Third-party rights remain with their respective holders.
+
+In builds with this viewer, open Settings > About & Updates > Licenses.
+Use the list to read the texts and BUILD-VERSIONS.txt for this build.
+В настройках откройте «О программе и обновления» → «Лицензии».
+Лицензии сторонних компонентов не устанавливают лицензию приложения.
+
+Version key                              v1.4.4       v1.4.5
+CPython (PSF and included notices)        3.11.9       3.14.6
+Qt Core, Gui, Widgets, Network, SVG,
+Image Formats, translations, PySide6 and Shiboken6      6.12.1       6.12.0
+Qt OpenGL                                 absent       absent
+NumPy (BSD-3-Clause and bundled code)     2.4.6        2.5.5
+scipy-openblas64 (OpenBLAS/LAPACK)        0.3.31.188.0 0.3.34.237.2
+mss (MIT)                                 10.2.0       10.2.0
+pynput                                    1.8.2        1.8.2
+six (MIT)                                 1.17.0       1.17.0
+PyInstaller (bootloader exception)        6.22.3       6.22.3
+OpenSSL (Apache-2.0)                      3.0.13       3.5.7
+Additional OpenSSL x64 (Apache-2.0)       3.5.9        absent
+libffi (MIT)                              3.4.4        3.4.4
+Expat (MIT)                               2.6.0        2.8.1
+libmpdec (BSD-2-Clause)                   2.5.1        4.0.0
+zstd (BSD-3-Clause)                       absent       1.5.7
+bzip2 / XZ liblzma                        1.0.8/5.2.5  1.0.8/5.2.5
+Python compression (zlib / zlib-ng)       1.3.1        2.2.4
+Mesa software OpenGL / LLVM               11.2.2/3.6.2 absent
+
+The archive includes notices for both versions and optional dependencies.
+Presence of a notice alone does not mean the code is loaded.
+See Qt-<version>.txt for third-party attributions from Qt sources.
+This software is based in part on the work of the Independent JPEG Group.
+Portions of this software are copyright (C) 1996-2026 The FreeType
+Project (www.freetype.org). All rights reserved. See FreeType.txt.
+OpenSSL is copyright The OpenSSL Project Authors. See OpenSSL-*.txt.
+Microsoft runtime files are subject to Microsoft distribution terms.
+See Python-*.txt, libffi-3.4.4.txt, Mesa-license.html, Mesa-COPYING,
+LLVM-3.6.txt, six.txt, mss.txt, pynput.txt and PyInstaller.txt.
+NumPy Developers and other contributors are credited in numpy/ including
+OpenBLAS, LAPACK and GCC runtime terms and the GCC Runtime Library Exception.
+
+Source and recombination information
+------------------------------------
+See licenses/SOURCES.txt, SOURCE-SHA256.txt and RELINK.txt.
+For the matching -relink.zip (library sources and application build files)
+see the assets alongside your version at
+https://github.com/LolGOL/RobloxMacroSuite/releases
+Local review builds may precede publication.

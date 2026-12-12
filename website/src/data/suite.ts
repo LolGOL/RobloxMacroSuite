@@ -1,5 +1,6 @@
 export const RELEASES_URL =
-  "https://github.com/LolGOL/RobloxMacroSuite/releases/latest";
+  "https://github.com/LolGOL/RobloxMacroSuite/releases";
+export const SITE_URL = "https://roblox-macro-suite.vercel.app/";
 export const REPO_URL = "https://github.com/LolGOL/RobloxMacroSuite";
 export const APP_VERSION = "v1.4.4";
 
@@ -93,6 +94,9 @@ export interface SiteCopy {
     hotkeysHeader: string;
     hotkeysNote: string;
     hotkeys: readonly HotkeyItem[];
+    privacy: string;
+    updates: string;
+    rules: string;
     smartscreenTitle: string;
     smartscreenBefore: string;
     smartscreenAction: string;
@@ -118,9 +122,9 @@ export interface SiteCopy {
 export const SITE_COPY: Record<Locale, SiteCopy> = {
   en: {
     meta: {
-      title: `RobloxMacroSuite ${APP_VERSION} — External Roblox Automation for Windows`,
+      title: `RobloxMacroSuite ${APP_VERSION} — Roblox Macro Recorder for Windows`,
       description:
-        "Lightweight external Roblox automation suite in Calm Obsidian UI: Anti-AFK, Smooth Bezier macro recorder with relative coordinates, autoclicker, and VIP-Watchdog via WinAPI SendInput.",
+        "Record and edit Roblox macros on Windows. Reuse profiles, wait for screen images or colors, and monitor disconnects with Watchdog.",
     },
     skipLink: "Skip to main content",
     nav: {
@@ -130,7 +134,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       changelog: "Changelog",
     },
     header: {
-      downloadShort: `.exe ${APP_VERSION}`,
+      downloadShort: "Releases",
       langToggleAria: "Switch site language",
     },
     hero: {
@@ -139,24 +143,24 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       subtitleBefore: "A lightweight desktop utility in the dark ",
       subtitleAccent: "Calm Obsidian",
       subtitleMiddle:
-        " interface: smart Anti-AFK, macro recording with Smooth Bezier paths and relative coordinates, autoclicker, and VIP-Watchdog. Powered strictly by ",
+        " interface: smart Anti-AFK, macro recording with Smooth Bezier paths and relative coordinates, autoclicker, and VIP-Watchdog. Simulates input via ",
       subtitleCode: "SendInput",
       subtitleAfter: " with zero memory reads.",
-      ctaDownload: "Download for Windows (.exe)",
+      ctaDownload: "Release history",
       ctaExplore: "Explore modules & live UI",
-      footnote: "Portable PyInstaller build • Open-source on GitHub • EN / RU",
+      footnote: "Portable PyInstaller build • Source available on GitHub • EN / RU",
       telemetry: [
-        { label: "SECURITY", value: "0 DLL / 0 Memory Read" },
+        { label: "INPUT", value: "WinAPI SendInput" },
         { label: "WINDOW COORDS", value: "0.0–1.0 (1080p / 2K / 4K)" },
         { label: "TEMPLATE MATCHING", value: "numpy + Region Snipper" },
-        { label: "GLOBAL HOTKEYS", value: "F5 / F6 / F7 / F8 / F10" },
+        { label: "GLOBAL HOTKEYS", value: "F6 / F7 / F8 / F9 / F10" },
       ],
     },
     featuresSection: {
       eyebrow: "01 // AUTOMATION MODULES",
       title: "Four screens. One compact window.",
       subtitle:
-        "Switch tabs on the left or click directly inside the interactive Calm Obsidian window — controls, timer, logs, and language sync in real time.",
+        "Try the interactive preview. Its timers, logs and update results are simulated. It never controls your desktop.",
       tablistAriaLabel: "RobloxMacroSuite core modules",
       windowTag: "412×576 FRAMELESS",
       uiThemeTag: "Calm Obsidian UI",
@@ -167,7 +171,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           id: "anti-afk",
           tabLabel: "Anti-AFK & Mini-HUD",
           hotkey: "F10",
-          eyebrow: "20-MINUTE KICK PROTECTION",
+          eyebrow: "20-MINUTE ACTIVITY TIMER",
           title: "Smart Anti-AFK without robotic jumps",
           summary:
             "Tracks the 20-minute Roblox idle timeout with randomized 15–180s presets, auto-focus recovery, custom key pools, and an optional Mini-HUD overlay.",
@@ -178,7 +182,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           ],
           metrics: [
             { label: "Kick timeout", value: "20:00" },
-            { label: "Default interval", value: "15–55 s" },
+            { label: "Default interval", value: "45–150 s" },
             { label: "Hotkey", value: "F10" },
           ],
         },
@@ -204,8 +208,8 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         {
           id: "autoclicker-watchdog",
           tabLabel: "Utilities & VIP-Watchdog",
-          hotkey: "F5",
-          eyebrow: "24/7 UNATTENDED FARMING",
+          hotkey: "F9",
+          eyebrow: "CLICKS & RECONNECTS",
           title: "Autoclicker engine & crash auto-reconnect",
           summary:
             "Spam and Hold engine for LMB/RMB with randomized ms intervals, paired with Watchdog monitoring for 267/277/278/279/529 disconnects and VIP relaunch.",
@@ -215,9 +219,9 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
             "Resumes Anti-AFK and selected macro profile after map load delay",
           ],
           metrics: [
-            { label: "Error codes", value: "267 / 277 / 279 / 529" },
+            { label: "Error codes", value: "267 / 277 / 278 / 279 / 529" },
             { label: "Click delay", value: "45–85 ms" },
-            { label: "Hotkey", value: "F5" },
+            { label: "Hotkey", value: "F9" },
           ],
         },
         {
@@ -227,7 +231,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           eyebrow: "CUSTOMIZATION & SYSTEM TRAY",
           title: "Global hotkeys, Mini-HUD & one-click updates",
           summary:
-            "Rebind global hotkeys (F6–F10), pin the frameless window on top, minimize to system tray, switch EN/RU live, and check GitHub Releases for updates.",
+            "Rebind F6, F7, F8 and F10, pin the frameless window on top, minimize to system tray, switch EN/RU live, and check GitHub Releases for updates.",
           bullets: [
             "Click-to-rebind global keycaps with instant Reset to defaults",
             "Always on Top pin, minimize-to-tray on close, and Windows startup (HKCU)",
@@ -246,7 +250,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       title: "Windows 10 / 11 with zero bloat",
       subtitleBefore: "Runs from a single portable ",
       subtitleCode: "RobloxMacroSuite.exe",
-      subtitleAfter: " or directly from Python 3.11+ source.",
+      subtitleAfter: " or directly from Python 3.11 source.",
       envHeader: "Runtime environment",
       requirements: [
         {
@@ -256,36 +260,41 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         },
         {
           label: "Distribution",
-          value: "Portable .exe (~28 MB)",
-          detail: "No installer needed — config.json and profiles live beside the binary",
+          value: "Portable .exe",
+          detail: "No installer needed. Python is bundled.",
         },
         {
           label: "Input Architecture",
-          value: "100% External WinAPI",
+          value: "WinAPI SendInput",
           detail: "Zero DLL injection, zero client memory reading or patching",
         },
         {
           label: "Run from Source",
-          value: "Python 3.11+ • PySide6",
-          detail: "Open source: pynput, mss, numpy, and PyInstaller build script",
+          value: "Python 3.11 • PySide6",
+          detail: "Install requirements.txt and run main.py. PyInstaller builds the EXE.",
         },
       ],
       hotkeysHeader: "Global Hotkeys",
-      hotkeysNote: "Rebindable in UI",
+      hotkeysNote: "Change F9 in Utilities and the rest in Settings",
       hotkeys: [
-        { key: "F5", action: "Toggle or hold Autoclicker" },
+        { key: "F9", action: "Toggle or hold Autoclicker" },
         { key: "F6", action: "Start / stop macro recording" },
-        { key: "F7", action: "Play / pause active macro" },
+        { key: "F7", action: "Play the active macro" },
         { key: "F8", action: "Stop all active tasks" },
         { key: "F10", action: "Start / stop Anti-AFK" },
       ],
-      smartscreenTitle: "Windows SmartScreen & UIPI",
+      privacy:
+        "Global keyboard and mouse hooks detect shortcuts and record input. Playback simulates input. Screen checks sample pixels, and captured templates can remain in profiles. Keep config.json and profiles private. They live beside the EXE or under %APPDATA%\\RobloxMacroSuite if that folder is read-only.",
+      updates:
+        "Manual update checks contact GitHub Releases. The updater downloads over HTTPS and checks SHA-256 when a digest or checksum file exists. Without either, it checks only file size and the MZ header. Watchdog reads local Roblox logs and can restart the client to reconnect.",
+      rules: "Check Roblox and experience rules before automating. Unattended play can lead to account penalties.",
+      smartscreenTitle: "Before you run the EXE",
       smartscreenBefore:
-        "Because this is a free open-source build without a paid EV code-signing certificate, Windows SmartScreen may prompt on first launch: click ",
-      smartscreenAction: "«More info» → «Run anyway»",
-      smartscreenMid: ", or compile the ",
+        "v1.4.5 is pending release. When published, compare the EXE checksum with ",
+      smartscreenAction: "Get-FileHash .\\RobloxMacroSuite.exe -Algorithm SHA256",
+      smartscreenMid: ". Only run the ",
       smartscreenAfter:
-        " from source via build.bat. If UIPI blocks input in an elevated game window, run the utility as Administrator.",
+        " if the hash matches and you trust the source. A checksum cannot identify the publisher.",
     },
     changelogSection: {
       eyebrow: "03 // RELEASE HISTORY",
@@ -375,16 +384,16 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       tagline: `RobloxMacroSuite ${APP_VERSION} • Calm Obsidian`,
       disclaimer:
         "Independent external utility for Windows. Not affiliated with Roblox Corporation.",
-      download: "Download (.exe)",
+      download: "Release history",
       github: "GitHub",
       backToTop: "Top ↑",
     },
   },
   ru: {
     meta: {
-      title: `RobloxMacroSuite ${APP_VERSION} — Внешняя автоматизация Roblox для Windows`,
+      title: `RobloxMacroSuite ${APP_VERSION} — Запись макросов Roblox для Windows`,
       description:
-        "Лёгкий внешний комплекс для автоматизации Roblox: Anti-AFK, запись макросов с Smooth Bezier, относительные координаты окна, автокликер и VIP-Watchdog через WinAPI SendInput.",
+        "Записывайте и редактируйте макросы Roblox в Windows. Сохраняйте профили, задавайте условия по цвету или изображению и отслеживайте разрывы связи через Watchdog.",
     },
     skipLink: "Перейти к основному содержимому",
     nav: {
@@ -394,7 +403,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       changelog: "Changelog",
     },
     header: {
-      downloadShort: `.exe ${APP_VERSION}`,
+      downloadShort: "Релизы",
       langToggleAria: "Переключить язык сайта",
     },
     hero: {
@@ -403,24 +412,24 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       subtitleBefore: "Лёгкий десктопный комплекс в тёмном интерфейсе ",
       subtitleAccent: "Calm Obsidian",
       subtitleMiddle:
-        ": умный Anti-AFK, запись макросов с кривыми Безье и относительными координатами, автокликер и VIP-Watchdog. Работает только через ",
+        ": умный Anti-AFK, запись макросов с кривыми Безье и относительными координатами, автокликер и VIP-Watchdog. Эмулирует ввод через ",
       subtitleCode: "SendInput",
       subtitleAfter: " без чтения памяти.",
-      ctaDownload: "Скачать для Windows (.exe)",
+      ctaDownload: "История релизов",
       ctaExplore: "Смотреть модули и интерфейс",
-      footnote: "Portable сборка PyInstaller • Исходный код открыт на GitHub • EN / RU",
+      footnote: "Portable сборка PyInstaller • Исходный код доступен на GitHub • EN / RU",
       telemetry: [
-        { label: "БЕЗОПАСНОСТЬ", value: "0 DLL / 0 Memory Read" },
+        { label: "ВВОД", value: "WinAPI SendInput" },
         { label: "КООРДИНАТЫ ОКНА", value: "0.0–1.0 (1080p / 2K / 4K)" },
         { label: "ПОИСК ШАБЛОНОВ", value: "numpy + Region Snipper" },
-        { label: "ГЛОБАЛЬНЫЕ ХОТКЕИ", value: "F5 / F6 / F7 / F8 / F10" },
+        { label: "ГЛОБАЛЬНЫЕ ХОТКЕИ", value: "F6 / F7 / F8 / F9 / F10" },
       ],
     },
     featuresSection: {
       eyebrow: "01 // МОДУЛИ АВТОМАТИЗАЦИИ",
       title: "Четыре экрана. Одно компактное окно.",
       subtitle:
-        "Переключайте вкладки слева или кликайте элементы внутри интерактивного окна Calm Obsidian — таймер, лог, шаги и язык синхронизируются в реальном времени.",
+        "Попробуйте интерактивный макет. Таймер, журнал и результаты проверки обновлений демонстрационные. Макет не управляет компьютером.",
       tablistAriaLabel: "Ключевые функции RobloxMacroSuite",
       windowTag: "412×576 FRAMELESS",
       uiThemeTag: "Calm Obsidian UI",
@@ -431,7 +440,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           id: "anti-afk",
           tabLabel: "Anti-AFK и Mini-HUD",
           hotkey: "F10",
-          eyebrow: "ЗАЩИТА ОТ 20-МИНУТНОГО КИКА",
+          eyebrow: "20-МИНУТНЫЙ ТАЙМЕР АКТИВНОСТИ",
           title: "Умный Anti-AFK без лишних прыжков",
           summary:
             "Таймер до 20-минутного таймаута Roblox с пресетами 15–180 с, авто-фокусом окна, выбором клавиш и опциональным Mini-HUD поверх игры.",
@@ -442,7 +451,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           ],
           metrics: [
             { label: "Лимит кика", value: "20:00" },
-            { label: "Интервал", value: "15–55 с" },
+            { label: "Интервал", value: "45–150 с" },
             { label: "Хоткей", value: "F10" },
           ],
         },
@@ -468,8 +477,8 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         {
           id: "autoclicker-watchdog",
           tabLabel: "Утилиты и VIP-Watchdog",
-          hotkey: "F5",
-          eyebrow: "АВТОНОМНЫЙ ФАРМ 24/7",
+          hotkey: "F9",
+          eyebrow: "КЛИКИ И ПЕРЕПОДКЛЮЧЕНИЕ",
           title: "Автокликер и автореконнект при краше",
           summary:
             "Режимы Spam и Hold для ЛКМ/ПКМ с рандомизацией задержек, плюс мониторинг разрывов 267/277/278/279/529 и возврат на ваш VIP-сервер.",
@@ -479,9 +488,9 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
             "Возобновление Anti-AFK и выбранного макро-профиля после прогрузки",
           ],
           metrics: [
-            { label: "Коды ошибок", value: "267 / 277 / 279 / 529" },
+            { label: "Коды ошибок", value: "267 / 277 / 278 / 279 / 529" },
             { label: "Задержка клика", value: "45–85 мс" },
-            { label: "Активация", value: "F5" },
+            { label: "Активация", value: "F9" },
           ],
         },
         {
@@ -491,7 +500,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           eyebrow: "ГИБКАЯ НАСТРОЙКА И ТРЕЙ",
           title: "Глобальные хоткеи, Mini-HUD и обновления",
           summary:
-            "Переназначение клавиш (F6–F10), закрепление окна поверх всех, сворачивание в трей, переключение языка EN/RU и проверка релизов GitHub.",
+            "Переназначение F6, F7, F8 и F10, закрепление окна поверх всех, сворачивание в трей, переключение языка EN/RU и проверка релизов GitHub.",
           bullets: [
             "Переназначение хоткеев в один клик и быстрый сброс Reset",
             "Always on Top, сворачивание в трей и автозапуск Windows (HKCU)",
@@ -510,7 +519,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       title: "Windows 10 / 11 без лишних зависимостей",
       subtitleBefore: "Запускается из одного переносимого ",
       subtitleCode: "RobloxMacroSuite.exe",
-      subtitleAfter: " или напрямую из Python 3.11+ исходников.",
+      subtitleAfter: " или из исходников с Python 3.11.",
       envHeader: "Среда запуска",
       requirements: [
         {
@@ -520,36 +529,41 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         },
         {
           label: "Формат поставки",
-          value: "Portable .exe (~28 МБ)",
-          detail: "Без установщика — config.json и профили хранятся рядом с файлом",
+          value: "Портативный .exe",
+          detail: "Установка не требуется. Python входит в сборку.",
         },
         {
           label: "Архитектура ввода",
-          value: "100% External WinAPI",
+          value: "WinAPI SendInput",
           detail: "Ноль DLL-инжектов, без чтения и модификации памяти клиента",
         },
         {
           label: "Запуск из исходников",
-          value: "Python 3.11+ • PySide6",
-          detail: "Открытый код: pynput, mss, numpy и PyInstaller для сборки",
+          value: "Python 3.11 • PySide6",
+          detail: "Установите зависимости из requirements.txt и запустите main.py. EXE собирается через PyInstaller.",
         },
       ],
       hotkeysHeader: "Горячие клавиши",
-      hotkeysNote: "Настраиваются в UI",
+      hotkeysNote: "F9 меняется в «Утилитах», остальные — в «Настройках»",
       hotkeys: [
-        { key: "F5", action: "Переключить или удерживать автокликер" },
+        { key: "F9", action: "Переключить или удерживать автокликер" },
         { key: "F6", action: "Начать / остановить запись макроса" },
-        { key: "F7", action: "Запустить / поставить на паузу макрос" },
+        { key: "F7", action: "Запустить активный макрос" },
         { key: "F8", action: "Остановить все активные задачи" },
         { key: "F10", action: "Запустить / остановить Anti-AFK" },
       ],
-      smartscreenTitle: "SmartScreen и UIPI на Windows",
+      privacy:
+        "Глобальные перехватчики клавиатуры и мыши отслеживают горячие клавиши и записывают ввод. Воспроизведение имитирует ввод. Проверки экрана считывают пиксели, а снимки шаблонов могут сохраняться в профилях. Не публикуйте config.json и профили без проверки. Они хранятся рядом с EXE или в %APPDATA%\\RobloxMacroSuite, если папка недоступна для записи.",
+      updates:
+        "Ручная проверка обновлений обращается к GitHub Releases. Обновление загружается по HTTPS. Если GitHub не передал SHA-256 и нет файла контрольной суммы, проверяются только размер и заголовок MZ. Watchdog читает локальные журналы Roblox и может перезапустить клиент для повторного подключения.",
+      rules: "Проверьте правила Roblox и конкретной игры. Игра без участия пользователя может привести к санкциям для аккаунта.",
+      smartscreenTitle: "Перед запуском EXE",
       smartscreenBefore:
-        "Так как это бесплатная open-source сборка без платного EV-сертификата, при первом запуске Windows SmartScreen может показать запрос: выберите ",
-      smartscreenAction: "«Подробнее» → «Выполнить в любом случае»",
-      smartscreenMid: " или соберите ",
+        "v1.4.5 готовится к выпуску. После публикации сравните контрольную сумму EXE с результатом команды ",
+      smartscreenAction: "Get-FileHash .\\RobloxMacroSuite.exe -Algorithm SHA256",
+      smartscreenMid: ". Запускайте ",
       smartscreenAfter:
-        " из исходников через build.bat. При блокировке ввода политикой UIPI запустите утилиту от имени администратора.",
+        " только при совпадении сумм и доверии к источнику. Хеш не подтверждает издателя.",
     },
     changelogSection: {
       eyebrow: "03 // ИСТОРИЯ РЕЛИЗОВ",
@@ -639,7 +653,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       tagline: `RobloxMacroSuite ${APP_VERSION} • Calm Obsidian`,
       disclaimer:
         "Независимая внешняя утилита для Windows. Не связана с Roblox Corporation.",
-      download: "Скачать (.exe)",
+      download: "История релизов",
       github: "GitHub",
       backToTop: "Наверх ↑",
     },

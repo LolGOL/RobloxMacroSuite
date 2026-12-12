@@ -1175,7 +1175,7 @@ export function AppWindowMockup({
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="rounded-[4px] border border-[var(--border-subtle)] bg-[#20232b] px-3 py-0.5 font-mono text-[10px] font-semibold text-[#eceef2]">
-                      F5
+                      F9
                     </span>
                     <MiniSwitch
                       checked={clickerEnabled}

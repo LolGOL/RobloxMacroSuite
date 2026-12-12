@@ -68,6 +68,10 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.lang = locale;
     document.title = SITE_COPY[locale].meta.title;
+    document.querySelector('meta[name="description"]')?.setAttribute(
+      "content",
+      SITE_COPY[locale].meta.description
+    );
   }, [locale]);
 
   return (

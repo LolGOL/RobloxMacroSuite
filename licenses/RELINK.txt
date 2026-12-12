@@ -1,0 +1,26 @@
+Limited permission under GNU LGPL v3 §4
+
+For each copy of RobloxMacroSuite accompanied by this permission, the
+rightsholder permits its recipient to modify the portions of Qt, PySide6,
+Shiboken6 and pynput contained in the combined work and to reverse engineer
+the combined work to debug such modifications. The recipient may copy and
+use the supplied Corresponding Application Code as necessary to recombine
+or relink the application with modified, interface-compatible versions of
+those libraries, and install and run the resulting combined work.
+No other rights in proprietary RobloxMacroSuite code are granted.
+This permission does not limit rights under applicable law or third-party
+licenses.
+
+Ограниченное разрешение по §4 GNU LGPL версии 3
+
+Правообладатель разрешает получателю экземпляра RobloxMacroSuite, к которому
+прилагается это разрешение, изменять входящие в состав объединённого
+произведения части Qt, PySide6, Shiboken6 и pynput и проводить обратное
+проектирование объединённого произведения для отладки таких изменений.
+Получатель вправе копировать и использовать предоставленный соответствующий
+код приложения в объёме, необходимом для повторной сборки или перекомпоновки
+приложения с модифицированными, совместимыми по интерфейсу версиями этих
+библиотек, а также устанавливать и запускать полученное объединённое
+произведение. Иных прав на собственный код RobloxMacroSuite это разрешение
+не предоставляет. Оно не ограничивает права по применимому законодательству
+или лицензиям третьих лиц.

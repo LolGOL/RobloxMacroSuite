@@ -1,0 +1,45 @@
+Source references for the two versions listed in THIRD_PARTY_NOTICES.txt
+
+Replace the uppercase V with 6.12.1 for v1.4.4 or 6.12.0 for the local build.
+Download each URL, save as the name before the URL and verify SHA-256
+against SOURCE-SHA256.txt with Get-FileHash. Substitute V in both places.
+
+qtbase-V.tar.gz https://codeload.github.com/qt/qtbase/tar.gz/refs/tags/vV
+qtsvg-V.tar.gz https://codeload.github.com/qt/qtsvg/tar.gz/refs/tags/vV
+qtimageformats-V.tar.gz https://codeload.github.com/qt/qtimageformats/tar.gz/refs/tags/vV
+qttranslations-V.tar.gz https://codeload.github.com/qt/qttranslations/tar.gz/refs/tags/vV
+pyside-V.tar.gz https://codeload.github.com/qtproject/pyside-pyside-setup/tar.gz/refs/tags/vV
+pynput.tar.gz https://codeload.github.com/moses-palmer/pynput/tar.gz/refs/tags/v1.8.2
+
+PySide6 and Shiboken6 share the pyside-setup source tree (sources/pyside6
+and sources/shiboken6). Qt Network uses Public Suffix List data under
+MPL 2.0. See qtbase/src/3rdparty/libpsl including README.txt and the
+generator. Other source references:
+https://archive.mesa3d.org/older-versions/11.x/11.2.2/mesa-11.2.2.tar.xz
+https://github.com/llvm-mirror/llvm/tree/release_36
+https://github.com/pyinstaller/pyinstaller/tree/v6.22.3
+https://github.com/python/cpython/tree/v3.11.9
+https://github.com/python/cpython/tree/v3.14.6
+
+Public Suffix List (MPL-2.0.txt), editable copy public_suffix_list.dat:
+https://raw.githubusercontent.com/publicsuffix/list/e452c7058d6946bd76952b128c12f5ce87a5acb8/public_suffix_list.dat
+Regenerate with the instructions in qtbase/src/3rdparty/libpsl/README.txt.
+
+Windows x64, v1.4.5. Extract the matching release's -relink.zip into a
+short writable path. Library source archives are under sources/. Use
+64-bit CPython 3.14.6 on PATH. From the extracted root in PowerShell:
+
+python -m venv .relink
+.\.relink\Scripts\python.exe -m pip install --require-hashes -r requirements.txt
+
+Install compatible replacement wheels using the same interpreter with
+-m pip install --no-deps --force-reinstall <wheel-path>, or replace
+library files in .relink\Lib\site-packages\PySide6, shiboken6 or pynput.
+Keep package layout, metadata, x64 ABI and exports, including Qt plugins.
+Then build directly (release validation is for official builds only):
+
+.\.relink\Scripts\python.exe -m PyInstaller --clean --noconfirm RobloxMacroSuite.spec
+.\dist\RobloxMacroSuite.exe
+
+Close other instances first. No signing key is needed. Keep a separate
+copy because an official update replaces the executable. See RELINK.txt.

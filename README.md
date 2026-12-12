@@ -1,88 +1,191 @@
-[Русский](README.ru.md)
+<p align="center">
+  <img src="assets/icon.png" width="72" height="72" alt="RobloxMacroSuite app icon">
+</p>
 
-# Roblox Macro Suite
+<h1 align="center">RobloxMacroSuite</h1>
 
-Roblox Macro Suite is a Windows 10 and 11 desktop app for recording and replaying keyboard and mouse actions in Roblox. You can edit a recording step by step, make it wait for a visible change in the game, and save the result as a reusable JSON profile. The interface uses PySide6, and playback sends input through the Windows API (`SendInput`).
+<p align="center"><strong>Record. Edit. Automate.</strong></p>
 
-[Download v1.4.4](https://github.com/LolGOL/RobloxMacroSuite/releases/tag/v1.4.4) · [All releases](https://github.com/LolGOL/RobloxMacroSuite/releases)
+<p align="center">
+  A Windows macro recorder and automation toolkit for Roblox with a visual step editor, reusable profiles, and screen-based triggers.
+</p>
 
-![Macro editor with a list of recorded steps and playback settings](docs/screenshots/macro_tab.png)
+<p align="center">
+  <strong>English</strong> | <a href="README_RU.md">Русский</a>
+</p>
 
-## Installation and launch
+<p align="center">
+  <a href="https://github.com/LolGOL/RobloxMacroSuite/releases"><img alt="Release history" src="https://img.shields.io/badge/Release%20history-047857?style=for-the-badge"></a>
+</p>
 
-### Windows executable
+<p align="center">
+  <a href="https://roblox-macro-suite.vercel.app/">Official website</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#development">Development</a>
+</p>
 
-Download `RobloxMacroSuite.exe` from **Assets** in [release v1.4.4](https://github.com/LolGOL/RobloxMacroSuite/releases/tag/v1.4.4) and run it directly. The release also includes `RobloxMacroSuite.exe.sha256` for checking the downloaded file.
+<p align="center">
+  <a href="https://github.com/LolGOL/RobloxMacroSuite/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/LolGOL/RobloxMacroSuite?style=flat-square&amp;label=release&amp;logo=github&amp;color=047857"></a>
+  <a href="https://github.com/LolGOL/RobloxMacroSuite/releases"><img alt="EXE downloads across releases" src="https://img.shields.io/github/downloads/LolGOL/RobloxMacroSuite/RobloxMacroSuite.exe?displayAssetName=false&amp;style=flat-square&amp;label=EXE%20downloads&amp;color=475569"></a>
+  <a href="https://github.com/LolGOL/RobloxMacroSuite"><img alt="GitHub stars" src="https://img.shields.io/github/stars/LolGOL/RobloxMacroSuite?style=flat-square&amp;label=stars&amp;color=475569"></a>
+  <a href="#system-requirements"><img alt="Windows 10 and 11, 64-bit" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-475569?style=flat-square"></a>
+  <br><sub>Counts downloads of RobloxMacroSuite.exe across releases, including repeat downloads. Checksum files are excluded.</sub>
+</p>
 
-### Run from source
+<p align="center">
+  <a href="main.py"><img alt="Primary repository language" src="https://img.shields.io/github/languages/top/LolGOL/RobloxMacroSuite?style=flat-square&amp;logo=python&amp;color=475569"></a>
+  <a href="#run-from-source"><img alt="Python 3.11 recommended" src="https://img.shields.io/badge/Python-3.11-475569?style=flat-square&amp;logo=python"></a>
+  <a href="requirements.txt"><img alt="PySide6 Essentials 6.7 or later" src="https://img.shields.io/badge/GUI-PySide6%20Essentials%20%286.7%2B%29-475569?style=flat-square&amp;logo=qt"></a>
+  <a href="https://github.com/LolGOL/RobloxMacroSuite/actions/workflows/release.yml"><img alt="Release Build workflow status" src="https://img.shields.io/github/actions/workflow/status/LolGOL/RobloxMacroSuite/release.yml?style=flat-square&amp;label=release%20build&amp;logo=githubactions"></a>
+  <a href="https://github.com/LolGOL/RobloxMacroSuite/commits/main/"><img alt="Last commit on main" src="https://img.shields.io/github/last-commit/LolGOL/RobloxMacroSuite/main?style=flat-square&amp;color=475569"></a>
+</p>
 
-On Windows, use Python 3.11 or later.
+<p align="center">
+  <img src="docs/screenshots/editor.png" width="398" alt="Macros tab with profile controls, a step table, and playback settings">
+  <br><sub>The sample profile types “demo”. Each row shows a key event and its delay.</sub>
+</p>
+
+## Overview
+
+Save a recording as a reusable profile and adjust individual steps as the layout or timing changes. Screen cues let playback wait for a control to appear before continuing.
+
+> [!IMPORTANT]
+> Follow the rules of Roblox and the individual experience. Roblox lists unattended gameplay and programs that play for you among prohibited third-party uses. Check the [Roblox guidance on third-party programs](https://en.help.roblox.com/hc/en-us/articles/56300668614548-Third-Party-Programs-and-Your-Roblox-Account) before using automation.
+
+## Download
+
+v1.4.5 is pending release. The [release history](https://github.com/LolGOL/RobloxMacroSuite/releases) lists older versions. When the new EXE is published, compare its SHA-256 with `RobloxMacroSuite.exe.sha256` before running it.
+
+Use the [source setup](#run-from-source) to inspect, develop, or build the application. See [all releases](https://github.com/LolGOL/RobloxMacroSuite/releases) for version history and update notes.
+
+## Quick start
+
+1. Run the app, open **Macros**, and choose **Create profile** (the plus icon) to name your first profile.
+2. With Roblox in the foreground, press **F6** or use **Rec [F6]** to start recording. Perform a short sequence of permitted actions and press **F6** again to finish.
+3. Double-click a row to adjust its action or delay. Back in **Macros**, click **Save profile** or press **Ctrl+S**.
+4. Return to the Roblox window and press **F7** to play the sequence. Press **F8** to stop all active tasks.
+
+**F9** controls the autoclicker in its configured toggle or hold-to-run mode, and **F10** toggles Anti-AFK. Rebind **F9** in **Utilities** and the other four shortcuts in **Settings**.
+
+## Features
+
+- **Recording and playback.** Capture keystrokes, clicks, scrolling, and optional mouse movement. Set the speed, loop count, delay variation, and Bézier cursor smoothing.
+  - The recorder filters configured shortcuts and adds release events for held inputs at the end of a recording. Playback tries to release held keys and buttons on stop or error.
+- **Visual editor and profiles.** Insert, reorder, and edit steps. Save or share sequences as JSON profiles.
+  - Use fixed screen coordinates or positions relative to the Roblox client area that follow the window as it moves or resizes. Relative mouse recording stores movement as offsets.
+- **Screen cues.** Wait for a pixel to match or differ from a target color (`wait_pixel`), wait for an image (`wait_image`), or click or press a key when an image matches (`click_image`).
+  - Set the color tolerance, image match threshold, and what happens on timeout. With Roblox-only playback enabled, losing focus pauses both playback and screen-step timeouts.
+  - **+ Img** captures a template and saves it in the profile as a base64-encoded PNG. The image search looks in the Roblox client area and falls back to the primary monitor. For image clicks, Turbo mode checks more often and moves the cursor directly to the match.
+- **Utilities.** Anti-AFK provides activity presets and an inactivity countdown. The autoclicker repeats or holds a mouse button or key.
+  - The optional **Watchdog** uses local Roblox logs, the disconnect dialog, and process state to try reconnecting in place or relaunching into a configured private server. It can restart selected tasks after recovery, with macros starting at step one.
+- **Desktop controls.** Switch between English and Russian, keep the window on top, use the system tray, or launch at Windows sign-in. The optional **Mini-HUD** shows task status over Roblox.
+
+<details>
+<summary>See a screen trigger, Anti-AFK, Utilities, Settings, and the Mini-HUD</summary>
+
+**Wait for Image.** This example waits up to 10 seconds for a button with an 85% match threshold.
+
+<img src="docs/screenshots/trigger.png" width="398" alt="Button template, match threshold, and timeout in the step editor">
+
+**Anti-AFK** includes Random, Ping-Pong, and Zoom activity modes and a 20-minute countdown.
+
+![Anti-AFK screen with a countdown, mode presets, and interval controls](docs/screenshots/afk_tab.png)
+
+**Utilities** groups the autoclicker and the reconnect Watchdog.
+
+![Utilities screen with autoclicker and Watchdog controls](docs/screenshots/utilities_tab.png)
+
+**Settings** includes hotkeys and manual update checks.
+
+<img src="docs/screenshots/settings.png" width="398" alt="Shortcut bindings and Check for updates in Settings">
+
+**Mini-HUD** shows which tasks are active while the game is in view.
+
+![Mini-HUD overlay showing the Anti-AFK status and timer](docs/screenshots/mini_hud.png)
+
+</details>
+
+## System requirements
+
+| Setup | Requirements |
+| --- | --- |
+| Portable EXE | 64-bit Windows 10 or 11. Install the Roblox desktop client for in-game workflows. |
+| From source | 64-bit Windows 10 or 11, Python, and the dependencies in [requirements.txt](requirements.txt). Python 3.11 is the recommended version used in release builds. |
+
+## Run from source
+
+Open PowerShell with Git and Python 3.11 available on PATH. Run the following from the directory where you want to clone the repository.
 
 ```powershell
 git clone https://github.com/LolGOL/RobloxMacroSuite.git
 cd RobloxMacroSuite
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python main.py
 ```
 
-## Recording and playback
+If script activation is unavailable, run the last two commands with `.\.venv\Scripts\python.exe` in place of `python`.
 
-Press `F6` to record a sequence and press it again to finish. The recorder saves key presses and releases, clicks, scrolling, and optionally mouse movement, along with the delays between events. Double-click a row in **Macros** to edit a step, then save the steps and macro settings in a profile. Press `F7` to play the sequence or `F8` to stop it.
+## Architecture
 
-- **Coordinates.** Positions inside the Roblox client area can be stored as normalized coordinates from 0 to 1. On playback, the app maps them to the current client area, so they follow the window when it moves or resizes. Steps can also use fixed screen pixels, including in older profiles. The separate relative mouse mode records movement as `dx` and `dy` offsets for actions such as turning the camera.
-- **Playback controls.** Set the playback speed and loop count, run continuously, vary the delays between steps, or enable Bézier interpolation for smoother cursor movement.
-- **Input cleanup.** The recorder filters configured shortcuts and adds release steps for any keys or buttons still held at the end of a recording. The player attempts to release held inputs when playback stops or a step raises an error.
+[main.py](main.py) starts the PySide6 desktop app. The [Qt bridge](backend/qt_bridge.py) passes commands and status between the UI and the [application service](backend/service.py). Playback, recording, and desktop integration sit behind that service.
 
-## Screen triggers
-
-Use a screen trigger when the next step depends on what Roblox displays. A macro can wait for a menu button to appear before clicking it, or wait for a status indicator to change color before continuing.
-
-| Step | Behavior |
+| Layer | Responsibilities |
 | --- | --- |
-| `wait_pixel` | Check a point against a target RGB color with a configurable tolerance. Continue when the color matches the target or falls outside the tolerance, depending on the selected condition. |
-| `wait_image` | Wait for a template to appear on screen, then continue to the next step. |
-| `click_image` | Find a template and click the center of the match or press a configured key. Turbo mode polls more often and moves the cursor directly to the match when clicking. |
+| [`ui/`](ui/) | PySide6 Essentials windows, tabs, visual step editor, screen snipper, and overlays. |
+| [`backend/`](backend/) | Application state, background workers, global hotkeys, reconnect Watchdog, and signals back to the UI. |
+| [`core/`](core/) | Input capture via `pynput`, playback via Windows `SendInput`, screen sampling via `mss`, NumPy template matching using normalized cross-correlation, profiles, and the updater. |
+| [`tests/`](tests/) and [`website/`](website/) | Smoke and regression tests for the desktop app. The Next.js project website is a separate application. |
 
-Use **+ Img** in the macro editor to capture a screen region. The app stores the template as a base64-encoded PNG in the JSON profile. Image search captures the Roblox client area with `mss` when available and falls back to the primary monitor. It uses NumPy to find candidates with normalized cross-correlation (NCC) and refine them at full resolution.
+## Security and privacy
 
-Pixel and image steps can stop the macro or let it continue on timeout. Image steps also have a match threshold. With the Roblox-only setting enabled, playback pauses when Roblox loses focus, and time spent waiting for focus is excluded from these timeouts.
+- **Roblox and input.** The desktop integration queries Windows for process and window information and sends simulated keyboard and mouse events through `SendInput`. The Watchdog reads local Roblox logs and can close and relaunch the client when configured. These paths use Windows APIs and Roblox launch URIs. They do not inject code into the client or read or write game memory. Global keyboard and mouse listeners detect shortcuts and collect input events during recording.
+- **Screen capture and local files.** Screen pixels are used for color checks, template matching, the screen snipper, and disconnect detection. Captures used as templates can persist in JSON profiles. The app stores `config.json` and `profiles/*.json` beside the EXE, or in the project root when run from source. If that location is unwritable, it uses `%APPDATA%\RobloxMacroSuite`. Remove private-server links, codes, and sensitive templates before sharing files.
+- **Network and updates.** In **Settings**, select **Check for updates** to query the GitHub Releases API. In the packaged app, **Download & Install** downloads and stages the replacement EXE and restarts the app. The app requires HTTPS for downloads and redirects, validates the EXE size and `MZ` header, and checks SHA-256 against the GitHub asset digest or its companion `.sha256` file. It rejects invalid or mismatched checksums. If both checksum sources are absent, only the size and header checks apply. The reviewed desktop code paths contain no telemetry or screen upload. A Watchdog relaunch delegates the connection to the Roblox client.
 
-## In-game tools
+## Development
 
-- **Anti-AFK.** Shows a 20-minute inactivity countdown. Choose a preset or configure one of three activity modes (random key presses, Ping-Pong movement, or Safe Zoom). The tool can bring Roblox to the foreground before sending input.
-- **Autoclicker.** Repeats or holds a mouse button or keyboard key. Set an interval range for repeated input and choose whether the hotkey toggles the tool or activates it only while held.
-- **Reconnect watchdog.** Watches Roblox logs, the disconnect dialog, and the client process. Depending on the settings, it can try the **Reconnect** button or relaunch Roblox into a configured private server. It can restart the active macro, Anti-AFK, and autoclicker after recovery. Macro playback starts again from the first step.
+After [installing the source dependencies](#run-from-source), run the unit suite from the repository root. It covers input cleanup, window-relative steps, profile handling, and update integrity, among other behaviors.
 
-## Settings and hotkeys
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
 
-In **Settings**, switch between English and Russian, rebind global shortcuts, or configure always-on-top, system tray behavior, Windows startup, and the optional Mini-HUD. The [Mini-HUD](docs/screenshots/mini_hud.png) shows activity status over Roblox.
+Run `.\build.bat` to test and build the single-file `dist\RobloxMacroSuite.exe` with PyInstaller and [RobloxMacroSuite.spec](RobloxMacroSuite.spec). The [Release Build workflow](.github/workflows/release.yml) runs on Windows for version tags and manual dispatch. It tests, builds, and generates a SHA-256 checksum. Version-tag runs publish the EXE and checksum to GitHub Releases.
 
-| Key | Default action |
-| --- | --- |
-| `F6` | Start or stop macro recording |
-| `F7` | Start macro playback |
-| `F8` | Stop all active tasks |
-| `F9` | Toggle the autoclicker or run it while the key is held |
-| `F10` | Start or stop Anti-AFK |
+## FAQ
 
-The app stores `config.json` and `profiles/*.json` beside the executable, or in the repository root when running from source. If that directory is unwritable, it uses `%APPDATA%\RobloxMacroSuite`.
+**Is it free to download?** Yes. The Windows build is available for free on GitHub Releases.
 
-## Project layout
+**Is it open source?** The source code is public. See [License](#license) for its licensing status.
 
-| Path | Responsibility |
-| --- | --- |
-| [`core/`](core/) | Macro recording and playback, Windows input, screen matching, profiles, and updates |
-| [`backend/`](backend/) | Application service, global hotkeys, reconnect watchdog, and Qt bridge |
-| [`ui/`](ui/) | PySide6 window, tabs, step editor, and screen capture overlay |
-| [`tests/`](tests/) | Smoke tests and regression tests, including input cleanup and update integrity |
+**Do I need to install Python?** The portable EXE bundles Python. Install Python 3.11 to follow the [source setup](#run-from-source).
 
-## Updates, builds, and releases
+**Which versions of Windows are supported?** 64-bit Windows 10 and 11.
 
-**In-app updates.** Check for a newer GitHub release in **Settings**. The packaged app can download and install the update. Downloads and redirects require HTTPS. The updater checks the EXE against the SHA-256 digest in the GitHub asset metadata or, if that is absent, the release's `.sha256` file. It rejects a mismatch. For releases without a checksum, it falls back to checking the file size and the executable's `MZ` header.
+**Where are profiles and settings stored?** Look for `profiles/` and `config.json` beside the EXE or in the project root when running from source. If that location is unwritable, look in `%APPDATA%\RobloxMacroSuite`.
 
-**Local build.** After installing the dependencies into `.venv`, run `.\build.bat`. It runs the unit tests and uses [`RobloxMacroSuite.spec`](RobloxMacroSuite.spec) to build `dist\RobloxMacroSuite.exe` as a single PyInstaller executable. To run only the tests, use `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`.
+**How do I check for updates?** In **Settings**, select **Check for updates**. If a new version is available, the portable EXE can install it with **Download & Install**.
 
-**Release builds.** The [GitHub Actions workflow](.github/workflows/release.yml) runs the tests, builds the EXE, and generates its SHA-256 checksum on Windows. For version tags, it publishes both files on GitHub Releases.
+**Why did playback pause when I switched windows?** With Roblox-only playback enabled, the macro waits until Roblox is back in the foreground. **F8** is the default stop shortcut.
 
-In [v1.4.4](https://github.com/LolGOL/RobloxMacroSuite/releases/tag/v1.4.4), the updater resets the PyInstaller environment before launching the replacement EXE, so the new process extracts into its own temporary directory. See [GitHub Releases](https://github.com/LolGOL/RobloxMacroSuite/releases) for earlier versions and release notes.
+## About the project
+
+RobloxMacroSuite began as a personal macro. As the author added features, it grew into a set of recording, editing, and automation tools. The author then published the code and builds so others could try the app and follow its development.
+
+## Contributing
+
+Use [GitHub Issues](https://github.com/LolGOL/RobloxMacroSuite/issues) to report a bug or suggest a feature. For a bug report, include the app version, your Windows version, and steps to reproduce it. Discuss larger changes in an issue and submit proposed changes through [Pull Requests](https://github.com/LolGOL/RobloxMacroSuite/pulls).
+
+## License
+
+The repository is public. An explicit project license has yet to be published. See [GitHub's guidance on repository licensing](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository).
+
+### Third-party licenses
+
+Bundled components retain their own licenses. See [notices and source information](THIRD_PARTY_NOTICES.txt) and [license texts](licenses/). These terms do not license RobloxMacroSuite itself.
+
+## Support the project
+
+If the app is useful to you, consider starring [RobloxMacroSuite on GitHub](https://github.com/LolGOL/RobloxMacroSuite).

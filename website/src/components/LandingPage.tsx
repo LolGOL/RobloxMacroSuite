@@ -292,7 +292,7 @@ function LandingContent() {
                     {copy.requirementsSection.smartscreenTitle}
                   </h3>
                 </div>
-                <p className="mt-2.5 text-xs leading-relaxed text-ink-secondary">
+                <p className="mt-2.5 text-sm leading-relaxed wrap-anywhere text-ink-secondary">
                   {copy.requirementsSection.smartscreenBefore}
                   <span className="text-ink-primary">
                     {copy.requirementsSection.smartscreenAction}
@@ -301,6 +301,17 @@ function LandingContent() {
                   <code className="font-mono text-ink-primary">.exe</code>
                   {copy.requirementsSection.smartscreenAfter}
                 </p>
+                {[copy.requirementsSection.privacy, copy.requirementsSection.updates].map((text) => (
+                  <p key={text} className="mt-3 text-sm leading-relaxed text-ink-secondary">
+                    {text}
+                  </p>
+                ))}
+                <a
+                  className="mt-3 block text-sm underline underline-offset-4"
+                  href="https://en.help.roblox.com/hc/en-us/articles/56300668614548-Third-Party-Programs-and-Your-Roblox-Account"
+                >
+                  {copy.requirementsSection.rules}
+                </a>
               </aside>
             </div>
           </div>
