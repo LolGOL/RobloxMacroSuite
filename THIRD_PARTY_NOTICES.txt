@@ -41,7 +41,8 @@ This software is based in part on the work of the Independent JPEG Group.
 Portions of this software are copyright (C) 1996-2026 The FreeType
 Project (www.freetype.org). All rights reserved. See FreeType.txt.
 OpenSSL is copyright The OpenSSL Project Authors. See OpenSSL-*.txt.
-Microsoft runtime files are subject to Microsoft distribution terms.
+v1.4.5 uses the system Microsoft Visual C++ Redistributable (x64).
+Install it from Microsoft: https://aka.ms/vc14/vc_redist.x64.exe
 See Python-*.txt, libffi-3.4.4.txt, Mesa-license.html, Mesa-COPYING,
 LLVM-3.6.txt, six.txt, mss.txt, pynput.txt and PyInstaller.txt.
 NumPy Developers and other contributors are credited in numpy/ including

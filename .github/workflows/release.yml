@@ -17,39 +17,48 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.14.6 x64
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: "pip"
+          python-version: "3.14.6"
+          architecture: x64
+          cache: pip
 
-      - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+      - name: Build and verify OneFile and relinking materials
+        shell: cmd
+        env:
+          RMS_PYTHON: python
+        run: build.bat
 
-      - name: Run unit tests
-        run: python -m unittest discover -s tests -v
-
-      - name: Build RobloxMacroSuite.exe
-        run: python -m PyInstaller --noconfirm --clean RobloxMacroSuite.spec
-
-      - name: Generate EXE checksum
+      - name: Check release tag and permission
+        if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         run: |
-          if (-not (Test-Path "dist/RobloxMacroSuite.exe")) {
-            Write-Error "dist/RobloxMacroSuite.exe was not generated."
-            exit 1
+          $version = python -c "from core.version import APP_VERSION; print(APP_VERSION)"
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag/version mismatch" }
+          if (Select-String -Path licenses/RELINK.txt -Pattern 'DRAFT|ПРОЕКТ' -Quiet) {
+            throw "Owner approval pending"
           }
-          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/RobloxMacroSuite.exe").Hash.ToLowerInvariant()
-          "$hash  RobloxMacroSuite.exe" | Set-Content -Encoding ascii -LiteralPath "dist/RobloxMacroSuite.exe.sha256"
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          draft: true
+          make_latest: false
           generate_release_notes: true
           fail_on_unmatched_files: true
+          body: |
+            Windows 10/11 x64. Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) before launching v1.4.5.
+            This release requires a manual update from v1.4.4. Install the runtime, verify the EXE checksum, then replace the old EXE.
+
+            v1.4.5 adds third-party notices and a matching LGPL relinking kit, uses the system Visual C++ Runtime, and refreshes the application icon. OneFile and in-app update support are retained.
+
+            Qt, PySide6, Shiboken6 and pynput are used under LGPLv3.
+            Download the matching -relink.zip below for library sources,
+            build files, notices and installation instructions (licenses/SOURCES.txt).
           files: |
-            dist/RobloxMacroSuite.exe
-            dist/RobloxMacroSuite.exe.sha256
+            dist/*/RobloxMacroSuite.exe
+            dist/*/RobloxMacroSuite.exe.sha256
+            dist/*/*-relink.zip
+            dist/*/*-relink.zip.sha256

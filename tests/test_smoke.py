@@ -2150,7 +2150,7 @@ class SmokeTests(unittest.TestCase):
         )
         from core.version import APP_VERSION, GITHUB_REPO
 
-        self.assertEqual(APP_VERSION, "1.4.4")
+        self.assertEqual(APP_VERSION, "1.4.5")
         self.assertEqual(GITHUB_REPO, "LolGOL/RobloxMacroSuite")
 
         self.assertTrue(is_newer_version("v1.4.1", "1.4.0"))

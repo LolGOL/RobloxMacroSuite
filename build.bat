@@ -1,30 +1,13 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-
-if not exist ".venv\Scripts\python.exe" (
-    echo [ERROR] Virtual environment .venv not found.
-    exit /b 1
-)
-
-echo [1/3] Running smoke tests...
-".venv\Scripts\python.exe" -m unittest discover -s tests -v
-if errorlevel 1 (
-    echo [ERROR] Tests failed. Build aborted.
-    exit /b 1
-)
-
-echo [2/3] Building standalone onefile windowed EXE via PyInstaller...
-".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean RobloxMacroSuite.spec
-if errorlevel 1 (
-    echo [ERROR] PyInstaller build failed.
-    exit /b 1
-)
-
-if not exist "dist\RobloxMacroSuite.exe" (
-    echo [ERROR] dist\RobloxMacroSuite.exe was not generated.
-    exit /b 1
-)
-
-echo [3/3] Build complete: dist\RobloxMacroSuite.exe
+if not defined RMS_PYTHON set "RMS_PYTHON=.venv\Scripts\python.exe"
+set "PYTHONHASHSEED=0"
+set "SOURCE_DATE_EPOCH=1797033600"
+set "PY=build\release-env\Scripts\python.exe"
+"%RMS_PYTHON%" -m venv build\release-env || exit /b 1
+"%PY%" -m pip install --force-reinstall --only-binary=:all: --require-hashes -r requirements.txt || exit /b 1
+"%PY%" -m pip check || exit /b 1
+"%PY%" -m unittest discover -s tests -v || exit /b 1
+"%PY%" release.py || exit /b 1
 endlocal

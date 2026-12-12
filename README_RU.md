@@ -34,8 +34,8 @@
 
 <p align="center">
   <a href="main.py"><img alt="Основной язык репозитория" src="https://img.shields.io/github/languages/top/LolGOL/RobloxMacroSuite?style=flat-square&amp;logo=python&amp;color=475569"></a>
-  <a href="#запуск-из-исходников"><img alt="Рекомендуемая версия Python 3.11" src="https://img.shields.io/badge/Python-3.11-475569?style=flat-square&amp;logo=python"></a>
-  <a href="requirements.txt"><img alt="PySide6 Essentials 6.7 или новее" src="https://img.shields.io/badge/GUI-PySide6%20Essentials%20%286.7%2B%29-475569?style=flat-square&amp;logo=qt"></a>
+  <a href="#запуск-из-исходников"><img alt="Рекомендуемая версия Python 3.14.6" src="https://img.shields.io/badge/Python-3.14.6-475569?style=flat-square&amp;logo=python"></a>
+  <a href="requirements.txt"><img alt="PySide6 Essentials 6.12.0" src="https://img.shields.io/badge/GUI-PySide6%20Essentials%20%286.12.0%29-475569?style=flat-square&amp;logo=qt"></a>
   <a href="https://github.com/LolGOL/RobloxMacroSuite/actions/workflows/release.yml"><img alt="Состояние сборки релизов" src="https://img.shields.io/github/actions/workflow/status/LolGOL/RobloxMacroSuite/release.yml?style=flat-square&amp;label=release%20build&amp;logo=githubactions"></a>
   <a href="https://github.com/LolGOL/RobloxMacroSuite/commits/main/"><img alt="Последний коммит в ветке main" src="https://img.shields.io/github/last-commit/LolGOL/RobloxMacroSuite/main?style=flat-square&amp;color=475569"></a>
 </p>
@@ -54,7 +54,7 @@
 
 ## Скачивание
 
-v1.4.5 готовится к выпуску. [Архив релизов](https://github.com/LolGOL/RobloxMacroSuite/releases) содержит предыдущие версии. Когда новый EXE появится в релизе, сверяйте его SHA-256 с файлом `RobloxMacroSuite.exe.sha256`.
+Перед запуском v1.4.5 установите [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe). Обновление с v1.4.4 выполняется вручную. Скачайте EXE v1.4.5 со [страницы релизов](https://github.com/LolGOL/RobloxMacroSuite/releases), сверьте его с `RobloxMacroSuite.exe.sha256` и только затем замените старый файл.
 
 Используйте [запуск из исходников](#запуск-из-исходников), если хотите изучить код, внести изменения или собрать приложение. История версий и заметки об обновлениях доступны на странице [всех релизов](https://github.com/LolGOL/RobloxMacroSuite/releases).
 
@@ -110,11 +110,11 @@ v1.4.5 готовится к выпуску. [Архив релизов](https:/
 | Вариант запуска | Требования |
 | --- | --- |
 | Портативный EXE | 64-разрядная Windows 10 или 11. Для работы в игре нужен настольный клиент Roblox. |
-| Из исходников | 64-разрядная Windows 10 или 11, Python и зависимости из [requirements.txt](requirements.txt). Рекомендуется Python 3.11, который используется для сборки релизов. |
+| Из исходников | 64-разрядная Windows 10 или 11, Python и зависимости из [requirements.txt](requirements.txt). Рекомендуется Python 3.14.6, который используется для сборки релизов. |
 
 ## Запуск из исходников
 
-Откройте PowerShell, убедитесь, что Git и Python 3.11 доступны через PATH, и выполните команды в каталоге, куда хотите клонировать репозиторий.
+Откройте PowerShell, убедитесь, что Git и Python 3.14.6 доступны через PATH, и выполните команды в каталоге, куда хотите клонировать репозиторий.
 
 ```powershell
 git clone https://github.com/LolGOL/RobloxMacroSuite.git
@@ -152,7 +152,7 @@ python main.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Команда `.\build.bat` запускает тесты и собирает однофайловый `dist\RobloxMacroSuite.exe` через PyInstaller по [RobloxMacroSuite.spec](RobloxMacroSuite.spec). [Workflow Release Build](.github/workflows/release.yml) работает на Windows для тегов версий и при ручном запуске. Он выполняет тесты, сборку и вычисляет SHA-256. Запуск по тегу версии публикует EXE и контрольную сумму в GitHub Releases.
+Команда `.\build.bat` запускает тесты и собирает однофайловый `dist\v1.4.5\RobloxMacroSuite.exe` через PyInstaller по [RobloxMacroSuite.spec](RobloxMacroSuite.spec). [Workflow Release Build](.github/workflows/release.yml) работает на Windows для тегов версий и при ручном запуске. Он выполняет тесты, сборку и вычисляет SHA-256. Запуск по тегу версии готовит черновик GitHub Release с EXE, контрольными суммами и комплектом перекомпоновки.
 
 ## Частые вопросы
 
@@ -160,7 +160,7 @@ python main.py
 
 **Это проект с открытым исходным кодом?** Исходный код доступен публично. Статус лицензии указан в разделе [«Лицензия»](#лицензия).
 
-**Нужно ли устанавливать Python?** В портативный EXE уже входит Python. Установите Python 3.11, если хотите [запустить приложение из исходников](#запуск-из-исходников).
+**Нужно ли устанавливать Python?** В портативный EXE уже входит Python. Установите Python 3.14.6, если хотите [запустить приложение из исходников](#запуск-из-исходников).
 
 **Какие версии Windows поддерживаются?** 64-разрядные Windows 10 и 11.
 

@@ -7,9 +7,12 @@ import logging
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QSizePolicy,
@@ -19,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from backend.qt_bridge import BackendController
 from core.i18n import get_language, language_changed, tr
-from core.paths import get_app_dir, is_frozen
+from core.paths import get_app_dir, is_frozen, resource_path
 from core.updater import (
     UpdateCheckWorker,
     UpdateDownloadWorker,
@@ -226,6 +229,11 @@ class SettingsTab(QWidget):
         self._about_title.setObjectName("sectionTitle")
         about_hdr.addWidget(self._about_title, 1)
 
+        self._licenses = QPushButton(tr("set.licenses"), about_sec)
+        self._licenses.setObjectName("presetBtn")
+        self._licenses.clicked.connect(self._show_licenses)
+        about_hdr.addWidget(self._licenses)
+
         self.version_badge = QLabel(f"v{APP_VERSION}", about_sec)
         self.version_badge.setObjectName("valueBadge")
         self.version_badge.setToolTip(tr("set.version_tip", repo=GITHUB_REPO))
@@ -307,6 +315,31 @@ class SettingsTab(QWidget):
         elided = self.path_btn.fontMetrics().elidedText(full_text, Qt.TextElideMode.ElideMiddle, 344)
         self.path_btn.setText(elided)
 
+    def _show_licenses(self) -> None:
+        dialog = QDialog(self)
+        dialog.setWindowTitle(tr("set.licenses"))
+        dialog.resize(760, 540)
+        layout = QVBoxLayout(dialog)
+        selector = QComboBox(dialog)
+        viewer = QPlainTextEdit(dialog)
+        viewer.setReadOnly(True)
+        layout.addWidget(selector)
+        layout.addWidget(viewer, 1)
+        root = resource_path("licenses")
+        files = [resource_path("THIRD_PARTY_NOTICES.txt")]
+        files.extend(sorted(path for path in root.rglob("*") if path.is_file()))
+        selector.addItems([path.relative_to(root.parent).as_posix() for path in files])
+
+        def show_file(index: int) -> None:
+            try:
+                viewer.setPlainText(files[index].read_text(encoding="utf-8", errors="replace"))
+            except OSError as error:
+                viewer.setPlainText(str(error))
+
+        selector.currentIndexChanged.connect(show_file)
+        show_file(0)
+        dialog.exec()
+
     def retranslate_ui(self, _lang: str | None = None) -> None:
         self._hk_title.setText(tr("set.hk_title"))
         self._reset_btn.setText(tr("set.hk_reset"))
@@ -327,6 +360,7 @@ class SettingsTab(QWidget):
         self._refresh_path_btn_text()
         self.path_btn.setToolTip(tr("set.data_tip", path=self._app_dir_str))
         self._about_title.setText(tr("set.about_title"))
+        self._licenses.setText(tr("set.licenses"))
         self.version_badge.setToolTip(tr("set.version_tip", repo=GITHUB_REPO))
         self.check_update_btn.setText(tr("set.upd_check"))
         self.install_update_btn.setText(tr("set.upd_install"))

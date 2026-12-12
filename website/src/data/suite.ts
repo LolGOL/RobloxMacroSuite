@@ -1,8 +1,9 @@
 export const RELEASES_URL =
   "https://github.com/LolGOL/RobloxMacroSuite/releases";
+export const VC_REDIST_URL = "https://aka.ms/vc14/vc_redist.x64.exe";
 export const SITE_URL = "https://roblox-macro-suite.vercel.app/";
 export const REPO_URL = "https://github.com/LolGOL/RobloxMacroSuite";
-export const APP_VERSION = "v1.4.4";
+export const APP_VERSION = "v1.4.5";
 
 export type Locale = "en" | "ru";
 
@@ -97,6 +98,7 @@ export interface SiteCopy {
     privacy: string;
     updates: string;
     rules: string;
+    runtimeLink: string;
     smartscreenTitle: string;
     smartscreenBefore: string;
     smartscreenAction: string;
@@ -250,7 +252,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       title: "Windows 10 / 11 with zero bloat",
       subtitleBefore: "Runs from a single portable ",
       subtitleCode: "RobloxMacroSuite.exe",
-      subtitleAfter: " or directly from Python 3.11 source.",
+      subtitleAfter: " or directly from Python 3.14.6 source.",
       envHeader: "Runtime environment",
       requirements: [
         {
@@ -270,7 +272,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         },
         {
           label: "Run from Source",
-          value: "Python 3.11 • PySide6",
+          value: "Python 3.14.6 • PySide6",
           detail: "Install requirements.txt and run main.py. PyInstaller builds the EXE.",
         },
       ],
@@ -288,9 +290,10 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       updates:
         "Manual update checks contact GitHub Releases. The updater downloads over HTTPS and checks SHA-256 when a digest or checksum file exists. Without either, it checks only file size and the MZ header. Watchdog reads local Roblox logs and can restart the client to reconnect.",
       rules: "Check Roblox and experience rules before automating. Unattended play can lead to account penalties.",
+      runtimeLink: "Install Microsoft Visual C++ Redistributable (x64)",
       smartscreenTitle: "Before you run the EXE",
       smartscreenBefore:
-        "v1.4.5 is pending release. When published, compare the EXE checksum with ",
+        "Update from v1.4.4 manually. Compare the EXE checksum with ",
       smartscreenAction: "Get-FileHash .\\RobloxMacroSuite.exe -Algorithm SHA256",
       smartscreenMid: ". Only run the ",
       smartscreenAfter:
@@ -305,9 +308,19 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         {
           version: APP_VERSION,
           date: "2026-12-12",
-          tag: "Latest release",
-          title: "Auto-update restart fix",
+          tag: "Manual update",
+          title: "System Visual C++ Runtime",
           defaultOpen: true,
+          changes: [
+            "Install the Microsoft Visual C++ Redistributable (x64) before replacing the v1.4.4 EXE.",
+            "Added third-party notices and an LGPL relinking kit.",
+          ],
+        },
+        {
+          version: "v1.4.4",
+          date: "2026-12-12",
+          tag: "Maintenance",
+          title: "Auto-update restart fix",
           changes: [
             "Restarted the updated EXE with its own PyInstaller extraction directory.",
           ],
@@ -519,7 +532,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       title: "Windows 10 / 11 без лишних зависимостей",
       subtitleBefore: "Запускается из одного переносимого ",
       subtitleCode: "RobloxMacroSuite.exe",
-      subtitleAfter: " или из исходников с Python 3.11.",
+      subtitleAfter: " или из исходников с Python 3.14.6.",
       envHeader: "Среда запуска",
       requirements: [
         {
@@ -539,7 +552,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         },
         {
           label: "Запуск из исходников",
-          value: "Python 3.11 • PySide6",
+          value: "Python 3.14.6 • PySide6",
           detail: "Установите зависимости из requirements.txt и запустите main.py. EXE собирается через PyInstaller.",
         },
       ],
@@ -557,9 +570,10 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       updates:
         "Ручная проверка обновлений обращается к GitHub Releases. Обновление загружается по HTTPS. Если GitHub не передал SHA-256 и нет файла контрольной суммы, проверяются только размер и заголовок MZ. Watchdog читает локальные журналы Roblox и может перезапустить клиент для повторного подключения.",
       rules: "Проверьте правила Roblox и конкретной игры. Игра без участия пользователя может привести к санкциям для аккаунта.",
+      runtimeLink: "Установите Microsoft Visual C++ Redistributable (x64)",
       smartscreenTitle: "Перед запуском EXE",
       smartscreenBefore:
-        "v1.4.5 готовится к выпуску. После публикации сравните контрольную сумму EXE с результатом команды ",
+        "Обновите v1.4.4 вручную. Сравните контрольную сумму EXE с результатом команды ",
       smartscreenAction: "Get-FileHash .\\RobloxMacroSuite.exe -Algorithm SHA256",
       smartscreenMid: ". Запускайте ",
       smartscreenAfter:
@@ -574,9 +588,19 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         {
           version: APP_VERSION,
           date: "12.12.2026",
-          tag: "Актуальный релиз",
-          title: "Исправление перезапуска после обновления",
+          tag: "Ручное обновление",
+          title: "Системный Visual C++ Runtime",
           defaultOpen: true,
+          changes: [
+            "Установите Microsoft Visual C++ Redistributable (x64) перед заменой EXE версии v1.4.4.",
+            "Добавлены уведомления о сторонних компонентах и комплект перекомпоновки LGPL.",
+          ],
+        },
+        {
+          version: "v1.4.4",
+          date: "12.12.2026",
+          tag: "Исправления",
+          title: "Исправление перезапуска после обновления",
           changes: [
             "Обновлённый EXE распаковывается в собственный временный каталог PyInstaller.",
           ],

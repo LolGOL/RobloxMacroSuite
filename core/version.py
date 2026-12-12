@@ -2,5 +2,5 @@
 
 from __future__ import annotations
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 GITHUB_REPO = "LolGOL/RobloxMacroSuite"

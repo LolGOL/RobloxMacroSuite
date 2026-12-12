@@ -1,7 +1,18 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for single-file windowed Roblox Macro & Anti-AFK Suite."""
 
+import platform
+from importlib.metadata import version
+from pathlib import Path
+
+import pefile
 from PyInstaller.utils.hooks import collect_all
+
+versions = {"Python": platform.python_version()}
+for package in ("PySide6-Essentials", "shiboken6", "numpy", "mss", "pynput", "six", "PyInstaller"):
+    versions[package] = version(package)
+manifest = Path(workpath) / "BUILD-VERSIONS.txt"
+manifest.write_text("".join(f"{k} {v}\n" for k, v in versions.items()), encoding="utf-8")
 
 pynput_datas, pynput_binaries, pynput_hiddenimports = collect_all("pynput")
 mss_datas, mss_binaries, mss_hiddenimports = collect_all("mss")
@@ -96,7 +107,12 @@ a = Analysis(
     ["main.py"],
     pathex=["."],
     binaries=pynput_binaries + mss_binaries,
-    datas=[("assets", "assets")] + pynput_datas + mss_datas,
+    datas=[
+        ("assets", "assets"),
+        ("THIRD_PARTY_NOTICES.txt", "."),
+        ("licenses", "licenses"),
+        (str(manifest), "licenses"),
+    ] + pynput_datas + mss_datas,
     hiddenimports=hidden_imports,
     hookspath=[],
     hooksconfig={},
@@ -105,6 +121,54 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+# pip records hashes of path-dependent command launchers not shipped in OneFile.
+a.datas = [entry for entry in a.datas if not Path(entry[0]).match("*.dist-info/RECORD")]
+# Windows 10/11 provide UCRT. Do not collect copies from the builder's PATH.
+# Optional plugins can pull in Qt Virtual Keyboard (GPLv3) and Qt PDF.
+a.binaries = [
+    entry for entry in a.binaries
+    # The app uses raster Qt Widgets and does not create OpenGL contexts.
+    if Path(entry[0]).name.lower() not in {"ucrtbase.dll", "opengl32sw.dll"}
+    and not Path(entry[0]).name.lower().startswith("api-ms-win-")
+    and not Path(entry[0]).name.lower().startswith(("msvcp140", "vcruntime140", "concrt140"))
+    and not Path(entry[0]).name.lower().startswith(
+        ("qtvirtualkeyboard", "qt6virtualkeyboard", "qt6qml", "qt6quick", "qpdf", "qt6pdf")
+    )
+]
+# NumPy's Windows wheel uses a private filename for an unmodified MSVC DLL.
+# Change just those PE import names in build copies so Windows loads the system CRT.
+private_crt = b"msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll"
+for index, (name, source, kind) in enumerate(a.binaries):
+    if not name.startswith("numpy\\") or not name.endswith(".pyd"):
+        continue
+    with pefile.PE(source, fast_load=True) as pe:
+        pe.parse_data_directories(directories=[1, 13])
+        imports = [
+            *getattr(pe, "DIRECTORY_ENTRY_IMPORT", []),
+            *getattr(pe, "DIRECTORY_ENTRY_DELAY_IMPORT", []),
+        ]
+        matches = [entry for entry in imports if entry.dll == private_crt]
+        if not matches:
+            continue
+        for entry in matches:
+            name_rva = entry.struct.Name if hasattr(entry.struct, "Name") else entry.struct.szName
+            offset = pe.get_offset_from_rva(name_rva)
+            pe.set_bytes_at_offset(offset, b"msvcp140.dll".ljust(len(private_crt), b"\0"))
+        output = Path(workpath) / "system-crt" / name
+        output.parent.mkdir(parents=True, exist_ok=True)
+        pe.write(filename=str(output))
+    a.binaries[index] = (name, str(output), kind)
+with manifest.open("a", encoding="utf-8") as report:
+    for name, source, _ in sorted(a.binaries):
+        if name.lower().endswith((".dll", ".pyd")):
+            with pefile.PE(source, fast_load=True) as pe:
+                pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
+                fields = getattr(pe, "VS_FIXEDFILEINFO", [])
+                file_version = ""
+                if fields:
+                    high, low = fields[0].FileVersionMS, fields[0].FileVersionLS
+                    file_version = f" {high >> 16}.{high & 65535}.{low >> 16}.{low & 65535}"
+                report.write(f"{name}{file_version}\n")
 pyz = PYZ(a.pure)
 
 exe = EXE(

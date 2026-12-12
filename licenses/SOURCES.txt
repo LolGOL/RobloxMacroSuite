@@ -26,7 +26,11 @@ https://raw.githubusercontent.com/publicsuffix/list/e452c7058d6946bd76952b128c12
 Regenerate with the instructions in qtbase/src/3rdparty/libpsl/README.txt.
 
 Windows x64, v1.4.5. Extract the matching release's -relink.zip into a
-short writable path. Library source archives are under sources/. Use
+short writable path. Install the official Microsoft Visual C++ Redistributable
+(x64) before building or running: https://aka.ms/vc14/vc_redist.x64.exe
+The spec redirects two NumPy PE imports to the system msvcp140.dll in
+build copies. It does not change installed wheels.
+Library source archives are under sources/. Use
 64-bit CPython 3.14.6 on PATH. From the extracted root in PowerShell:
 
 python -m venv .relink

@@ -11,6 +11,7 @@ import {
 import { LocaleProvider, useLocale } from "@/context/LocaleContext";
 import {
   APP_VERSION,
+  VC_REDIST_URL,
   RELEASES_URL,
   REPO_URL,
   SITE_COPY,
@@ -292,6 +293,9 @@ function LandingContent() {
                     {copy.requirementsSection.smartscreenTitle}
                   </h3>
                 </div>
+                <a href={VC_REDIST_URL} className="mt-3 block text-sm underline underline-offset-4">
+                  {copy.requirementsSection.runtimeLink}
+                </a>
                 <p className="mt-2.5 text-sm leading-relaxed wrap-anywhere text-ink-secondary">
                   {copy.requirementsSection.smartscreenBefore}
                   <span className="text-ink-primary">

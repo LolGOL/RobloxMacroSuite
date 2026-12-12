@@ -34,8 +34,8 @@
 
 <p align="center">
   <a href="main.py"><img alt="Primary repository language" src="https://img.shields.io/github/languages/top/LolGOL/RobloxMacroSuite?style=flat-square&amp;logo=python&amp;color=475569"></a>
-  <a href="#run-from-source"><img alt="Python 3.11 recommended" src="https://img.shields.io/badge/Python-3.11-475569?style=flat-square&amp;logo=python"></a>
-  <a href="requirements.txt"><img alt="PySide6 Essentials 6.7 or later" src="https://img.shields.io/badge/GUI-PySide6%20Essentials%20%286.7%2B%29-475569?style=flat-square&amp;logo=qt"></a>
+  <a href="#run-from-source"><img alt="Python 3.14.6 recommended" src="https://img.shields.io/badge/Python-3.14.6-475569?style=flat-square&amp;logo=python"></a>
+  <a href="requirements.txt"><img alt="PySide6 Essentials 6.12.0" src="https://img.shields.io/badge/GUI-PySide6%20Essentials%20%286.12.0%29-475569?style=flat-square&amp;logo=qt"></a>
   <a href="https://github.com/LolGOL/RobloxMacroSuite/actions/workflows/release.yml"><img alt="Release Build workflow status" src="https://img.shields.io/github/actions/workflow/status/LolGOL/RobloxMacroSuite/release.yml?style=flat-square&amp;label=release%20build&amp;logo=githubactions"></a>
   <a href="https://github.com/LolGOL/RobloxMacroSuite/commits/main/"><img alt="Last commit on main" src="https://img.shields.io/github/last-commit/LolGOL/RobloxMacroSuite/main?style=flat-square&amp;color=475569"></a>
 </p>
@@ -54,7 +54,7 @@ Save a recording as a reusable profile and adjust individual steps as the layout
 
 ## Download
 
-v1.4.5 is pending release. The [release history](https://github.com/LolGOL/RobloxMacroSuite/releases) lists older versions. When the new EXE is published, compare its SHA-256 with `RobloxMacroSuite.exe.sha256` before running it.
+Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) before running v1.4.5. Update from v1.4.4 manually. Open [GitHub Releases](https://github.com/LolGOL/RobloxMacroSuite/releases), download the v1.4.5 EXE and verify it against `RobloxMacroSuite.exe.sha256` before replacing the old file.
 
 Use the [source setup](#run-from-source) to inspect, develop, or build the application. See [all releases](https://github.com/LolGOL/RobloxMacroSuite/releases) for version history and update notes.
 
@@ -110,11 +110,11 @@ Use the [source setup](#run-from-source) to inspect, develop, or build the appli
 | Setup | Requirements |
 | --- | --- |
 | Portable EXE | 64-bit Windows 10 or 11. Install the Roblox desktop client for in-game workflows. |
-| From source | 64-bit Windows 10 or 11, Python, and the dependencies in [requirements.txt](requirements.txt). Python 3.11 is the recommended version used in release builds. |
+| From source | 64-bit Windows 10 or 11, Python, and the dependencies in [requirements.txt](requirements.txt). Python 3.14.6 is the recommended version used in release builds. |
 
 ## Run from source
 
-Open PowerShell with Git and Python 3.11 available on PATH. Run the following from the directory where you want to clone the repository.
+Open PowerShell with Git and Python 3.14.6 available on PATH. Run the following from the directory where you want to clone the repository.
 
 ```powershell
 git clone https://github.com/LolGOL/RobloxMacroSuite.git
@@ -152,7 +152,7 @@ After [installing the source dependencies](#run-from-source), run the unit suite
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Run `.\build.bat` to test and build the single-file `dist\RobloxMacroSuite.exe` with PyInstaller and [RobloxMacroSuite.spec](RobloxMacroSuite.spec). The [Release Build workflow](.github/workflows/release.yml) runs on Windows for version tags and manual dispatch. It tests, builds, and generates a SHA-256 checksum. Version-tag runs publish the EXE and checksum to GitHub Releases.
+Run `.\build.bat` to test and build the single-file `dist\v1.4.5\RobloxMacroSuite.exe` with PyInstaller and [RobloxMacroSuite.spec](RobloxMacroSuite.spec). The [Release Build workflow](.github/workflows/release.yml) runs on Windows for version tags and manual dispatch. It tests, builds, and generates a SHA-256 checksum. Version-tag runs prepare a GitHub Release draft with the EXE, checksums, and relinking kit.
 
 ## FAQ
 
@@ -160,7 +160,7 @@ Run `.\build.bat` to test and build the single-file `dist\RobloxMacroSuite.exe` 
 
 **Is it open source?** The source code is public. See [License](#license) for its licensing status.
 
-**Do I need to install Python?** The portable EXE bundles Python. Install Python 3.11 to follow the [source setup](#run-from-source).
+**Do I need to install Python?** The portable EXE bundles Python. Install Python 3.14.6 to follow the [source setup](#run-from-source).
 
 **Which versions of Windows are supported?** 64-bit Windows 10 and 11.
 
