@@ -3,6 +3,7 @@ import hashlib
 import platform
 import subprocess
 import sys
+from difflib import unified_diff
 from importlib.metadata import version
 from pathlib import Path
 from urllib.request import urlopen
@@ -71,7 +72,18 @@ def package(archives: list[Path]) -> None:
         if name.lower().endswith((".dll", ".pyd", ".qm")):
             binaries.append(f"{hashlib.sha256(reader.extract(name)).hexdigest()}  {name}")
     inventory = "\n".join(binaries) + "\n"
-    if inventory != Path("docs/release-binaries.txt").read_text(encoding="utf8"):
+    (OUT / "BINARIES.txt").write_text(inventory, encoding="utf8")
+    (OUT / "BUILD-VERSIONS.txt").write_bytes(manifest)
+    expected_inventory = Path("docs/release-binaries.txt").read_text(encoding="utf8")
+    if inventory != expected_inventory:
+        print(
+            "\n".join(unified_diff(
+                expected_inventory.splitlines(), inventory.splitlines(),
+                fromfile="expected binary inventory", tofile="actual binary inventory",
+                lineterm="",
+            )),
+            flush=True,
+        )
         raise ValueError("Binary inventory changed. Review sources and notices before release.")
     files.extend(map(Path, ("main.py", "RobloxMacroSuite.spec", "requirements.txt")))
     for folder in ("backend", "core", "ui"):
