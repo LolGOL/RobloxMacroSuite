@@ -123,12 +123,19 @@ a = Analysis(
 )
 # pip records hashes of path-dependent command launchers not shipped in OneFile.
 a.datas = [entry for entry in a.datas if not Path(entry[0]).match("*.dist-info/RECORD")]
+# QtNetwork is used for local IPC. Its PyInstaller hook can pull these optional
+# TLS DLLs from PATH. The updater uses CPython's own libssl-3/libcrypto-3 pair.
+qt_openssl_from_path = {"libssl-3-x64.dll", "libcrypto-3-x64.dll"}
+for name, source, _ in a.binaries:
+    if Path(name).name.lower() in qt_openssl_from_path:
+        print(f"Excluding optional Qt OpenSSL dependency {name} from {source}", flush=True)
 # Windows 10/11 provide UCRT. Do not collect copies from the builder's PATH.
 # Optional plugins can pull in Qt Virtual Keyboard (GPLv3) and Qt PDF.
 a.binaries = [
     entry for entry in a.binaries
     # The app uses raster Qt Widgets and does not create OpenGL contexts.
     if Path(entry[0]).name.lower() not in {"ucrtbase.dll", "opengl32sw.dll"}
+    and Path(entry[0]).name.lower() not in qt_openssl_from_path
     and not Path(entry[0]).name.lower().startswith("api-ms-win-")
     and not Path(entry[0]).name.lower().startswith(("msvcp140", "vcruntime140", "concrt140"))
     and not Path(entry[0]).name.lower().startswith(
