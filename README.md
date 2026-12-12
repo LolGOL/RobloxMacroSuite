@@ -67,6 +67,10 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 
 ---
 
+## 🚀 Release v1.4.4
+
+* **Auto-Updater:** Restarts the updated EXE with its own PyInstaller extraction directory.
+
 ## 🚀 Release v1.4.3
 
 * **Always on Top:** Switched to native Windows Z-order updates after the first show to prevent flicker when toggling the pin.
@@ -91,7 +95,7 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 
 ## 🆚 Why Roblox Macro Suite vs. TinyTask?
 
-| Feature | TinyTask | Roblox Macro Suite `v1.4.3` |
+| Feature | TinyTask | Roblox Macro Suite `v1.4.4` |
 | :--- | :---: | :---: |
 | **Window-Relative Coords (Multi-Resolution)** | ❌ Fixed screen pixels | ✅ Auto-scales to any window size |
 | **Image Search + Turbo / Keypress Triggers** | ❌ | ✅ Built-in Region Snipper + `base64` templates |

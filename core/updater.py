@@ -488,6 +488,10 @@ def build_update_batch_script(
         "goto _cleanup\r\n"
         ":_launch\r\n"
         f'cd /d "{work_dir_str}"\r\n'
+        # The new EXE uses the same path and must unpack into its own _MEI directory.
+        'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
+        'set "_PYI_ARCHIVE_FILE="\r\n'  # PyInstaller 6.9 predates the reset flag.
+        'set "_MEIPASS2="\r\n'  # Older bootloaders use this extraction path.
         f'start "" "{current_str}"\r\n'
         ":_cleanup\r\n"
         '(goto) 2>nul & del "%~f0"\r\n'

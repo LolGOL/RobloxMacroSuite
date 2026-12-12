@@ -1,7 +1,7 @@
 export const RELEASES_URL =
   "https://github.com/LolGOL/RobloxMacroSuite/releases/latest";
 export const REPO_URL = "https://github.com/LolGOL/RobloxMacroSuite";
-export const APP_VERSION = "v1.4.3";
+export const APP_VERSION = "v1.4.4";
 
 export type Locale = "en" | "ru";
 
@@ -297,8 +297,17 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           version: APP_VERSION,
           date: "2026-12-12",
           tag: "Latest release",
-          title: "Window pinning, input cleanup & update integrity",
+          title: "Auto-update restart fix",
           defaultOpen: true,
+          changes: [
+            "Restarted the updated EXE with its own PyInstaller extraction directory.",
+          ],
+        },
+        {
+          version: "v1.4.3",
+          date: "2026-12-12",
+          tag: "Maintenance",
+          title: "Window pinning, input cleanup & update integrity",
           changes: [
             "Changed Always on Top through native Windows Z-order to prevent flicker.",
             "Retried failed key and mouse button releases during macro cleanup.",
@@ -552,8 +561,17 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
           version: APP_VERSION,
           date: "12.12.2026",
           tag: "Актуальный релиз",
-          title: "Закрепление окна, сброс ввода и проверка обновлений",
+          title: "Исправление перезапуска после обновления",
           defaultOpen: true,
+          changes: [
+            "Обновлённый EXE распаковывается в собственный временный каталог PyInstaller.",
+          ],
+        },
+        {
+          version: "v1.4.3",
+          date: "12.12.2026",
+          tag: "Исправления",
+          title: "Закрепление окна, сброс ввода и проверка обновлений",
           changes: [
             "Режим «Поверх всех окон» использует нативный порядок окон Windows, чтобы избежать моргания.",
             "При очистке плеер повторно отпускает клавиши и кнопки мыши после сбоя WinAPI.",

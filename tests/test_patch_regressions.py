@@ -16,6 +16,7 @@ from core.updater import (
     STAGED_EXE_FILENAME,
     TARGET_ASSET_NAME,
     UpdateDownloadWorker,
+    build_update_batch_script,
     parse_github_release,
 )
 
@@ -125,6 +126,24 @@ class InputReleaseTests(unittest.TestCase):
         self.assertEqual(held_by_step[5], (set(), set()))
         self.assertEqual(key_up.call_count, 2)
         self.assertEqual(mouse_up.call_count, 2)
+
+
+class UpdateRestartTests(unittest.TestCase):
+    def test_batch_starts_new_onefile_instance_with_reset_environment(self) -> None:
+        install_dir = Path("release folder")
+        current_exe = install_dir / TARGET_ASSET_NAME
+        script = build_update_batch_script(current_exe, install_dir / STAGED_EXE_FILENAME, pid=4242)
+        commands = script.splitlines()
+        launch = commands.index(":_launch")
+
+        self.assertIn("setlocal", commands[:launch])
+        self.assertEqual(commands[launch + 1 : commands.index(":_cleanup")], [
+            f'cd /d "{install_dir}"',
+            'set "PYINSTALLER_RESET_ENVIRONMENT=1"',
+            'set "_PYI_ARCHIVE_FILE="',
+            'set "_MEIPASS2="',
+            f'start "" "{current_exe}"',
+        ])
 
 
 class UpdateIntegrityTests(unittest.TestCase):
