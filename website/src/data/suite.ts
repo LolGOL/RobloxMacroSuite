@@ -1,7 +1,7 @@
 export const RELEASES_URL =
   "https://github.com/LolGOL/RobloxMacroSuite/releases/latest";
 export const REPO_URL = "https://github.com/LolGOL/RobloxMacroSuite";
-export const APP_VERSION = "v1.4.2";
+export const APP_VERSION = "v1.4.3";
 
 export type Locale = "en" | "ru";
 
@@ -118,7 +118,7 @@ export interface SiteCopy {
 export const SITE_COPY: Record<Locale, SiteCopy> = {
   en: {
     meta: {
-      title: "RobloxMacroSuite v1.4.2 — External Roblox Automation for Windows",
+      title: `RobloxMacroSuite ${APP_VERSION} — External Roblox Automation for Windows`,
       description:
         "Lightweight external Roblox automation suite in Calm Obsidian UI: Anti-AFK, Smooth Bezier macro recorder with relative coordinates, autoclicker, and VIP-Watchdog via WinAPI SendInput.",
     },
@@ -294,11 +294,22 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       collapseAll: "Collapse all",
       releases: [
         {
+          version: APP_VERSION,
+          date: "2026-12-12",
+          tag: "Latest release",
+          title: "Window pinning, input cleanup & update integrity",
+          defaultOpen: true,
+          changes: [
+            "Changed Always on Top through native Windows Z-order to prevent flicker.",
+            "Retried failed key and mouse button releases during macro cleanup.",
+            "Required HTTPS for updates and added SHA-256 verification and release checksums.",
+          ],
+        },
+        {
           version: "v1.4.2",
           date: "2026-12-03",
-          tag: "Latest release",
+          tag: "Stability",
           title: "Stability, thread safety & WinAPI performance",
-          defaultOpen: true,
           changes: [
             "Fixed Watchdog soft-reconnect click crash, Anti-AFK hotkey rebinding, and Hold → Toggle autoclicker hold release.",
             "Routed Watchdog resume callbacks safely to the main Qt thread, guarded shared state with _state_lock, and restored active autoclicker on reconnect.",
@@ -362,7 +373,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
   },
   ru: {
     meta: {
-      title: "RobloxMacroSuite v1.4.2 — Внешняя автоматизация Roblox для Windows",
+      title: `RobloxMacroSuite ${APP_VERSION} — Внешняя автоматизация Roblox для Windows`,
       description:
         "Лёгкий внешний комплекс для автоматизации Roblox: Anti-AFK, запись макросов с Smooth Bezier, относительные координаты окна, автокликер и VIP-Watchdog через WinAPI SendInput.",
     },
@@ -538,11 +549,22 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       collapseAll: "Свернуть все",
       releases: [
         {
+          version: APP_VERSION,
+          date: "12.12.2026",
+          tag: "Актуальный релиз",
+          title: "Закрепление окна, сброс ввода и проверка обновлений",
+          defaultOpen: true,
+          changes: [
+            "Режим «Поверх всех окон» использует нативный порядок окон Windows, чтобы избежать моргания.",
+            "При очистке плеер повторно отпускает клавиши и кнопки мыши после сбоя WinAPI.",
+            "Обновления требуют HTTPS и проверяются по SHA-256 при наличии контрольной суммы.",
+          ],
+        },
+        {
           version: "v1.4.2",
           date: "03.12.2026",
-          tag: "Актуальный релиз",
+          tag: "Стабильность",
           title: "Стабильность, потокобезопасность и оптимизация WinAPI",
-          defaultOpen: true,
           changes: [
             "Исправлено падение при soft-reconnect клике Watchdog, переназначение хоткея Anti-AFK и залипание кнопки при переключении автокликера Hold → Toggle.",
             "Вызовы Watchdog переведены в основной поток Qt, общее состояние защищено _state_lock, а активный автокликер автоматически восстанавливается после реконнекта.",

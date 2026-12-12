@@ -515,6 +515,8 @@ class SettingsTab(QWidget):
             download_url=info.download_url,
             expected_size=info.asset_size,
             parent=None,
+            asset_digest=info.asset_digest,
+            checksum_url=info.checksum_url,
         )
         worker.progress_changed.connect(self._on_download_progress)
         worker.download_finished.connect(self._on_download_finished)

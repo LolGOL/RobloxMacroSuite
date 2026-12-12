@@ -2150,7 +2150,7 @@ class SmokeTests(unittest.TestCase):
         )
         from core.version import APP_VERSION, GITHUB_REPO
 
-        self.assertEqual(APP_VERSION, "1.4.2")
+        self.assertEqual(APP_VERSION, "1.4.3")
         self.assertEqual(GITHUB_REPO, "LolGOL/RobloxMacroSuite")
 
         self.assertTrue(is_newer_version("v1.4.1", "1.4.0"))
@@ -2208,7 +2208,7 @@ class SmokeTests(unittest.TestCase):
         worker.up_to_date.connect(up_to_date.append)
         worker.check_failed.connect(failed.append)
 
-        with mock.patch("core.updater.urllib.request.urlopen", side_effect=fake_urlopen):
+        with mock.patch("core.updater._HTTPS_OPENER.open", side_effect=fake_urlopen):
             worker.run()
 
         self.assertEqual(failed, [])
@@ -2254,7 +2254,7 @@ class SmokeTests(unittest.TestCase):
             )
             dl_failed: list[str] = []
             dl_small.download_failed.connect(dl_failed.append)
-            with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_resp_small):
+            with mock.patch("core.updater._HTTPS_OPENER.open", return_value=fake_resp_small):
                 dl_small.run()
             self.assertEqual(len(dl_failed), 1)
             self.assertFalse((tmp_path / STAGED_EXE_FILENAME).exists())
@@ -2262,7 +2262,7 @@ class SmokeTests(unittest.TestCase):
             # Valid > 5 MB payload
             big_size = MIN_UPDATE_SIZE_BYTES + 2048
             half = big_size // 2
-            chunks_big = [b"A" * half, b"B" * (big_size - half), b""]
+            chunks_big = [b"MZ" + b"A" * (half - 2), b"B" * (big_size - half), b""]
             fake_resp_big = mock.MagicMock()
             fake_resp_big.__enter__.return_value = fake_resp_big
             fake_resp_big.headers = {"Content-Length": str(big_size)}
@@ -2278,7 +2278,7 @@ class SmokeTests(unittest.TestCase):
             dl_ok.progress_changed.connect(progress_vals.append)
             dl_ok.download_finished.connect(finished_paths.append)
             dl_ok.download_failed.connect(ok_failed.append)
-            with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_resp_big):
+            with mock.patch("core.updater._HTTPS_OPENER.open", return_value=fake_resp_big):
                 dl_ok.run()
 
             self.assertEqual(ok_failed, [])
@@ -2386,6 +2386,7 @@ class SmokeTests(unittest.TestCase):
                     changelog="- New release",
                     download_url="https://example.com/RobloxMacroSuite.exe",
                     asset_size=10_000_000,
+                    asset_digest=f"sha256:{'a' * 64}",
                 )
                 st._on_update_available(info)
                 st.update_progress_bar.show()
@@ -2402,6 +2403,18 @@ class SmokeTests(unittest.TestCase):
                 with mock.patch.object(sys, "frozen", False, create=True):
                     st.download_and_install_update()
                 self.assertTrue(any(m == tr("set.upd_exe_only") for m, _k in toasts))
+
+                with (
+                    mock.patch("ui.tabs.settings_tab.is_frozen", return_value=True),
+                    mock.patch("ui.tabs.settings_tab.UpdateDownloadWorker") as worker,
+                ):
+                    st.install_update_btn.click()
+                    worker.assert_called_once_with(
+                        download_url=info.download_url, expected_size=info.asset_size, parent=None,
+                        asset_digest=info.asset_digest, checksum_url=info.checksum_url,
+                    )
+                    worker.return_value.start.assert_called_once()
+                    st._on_download_worker_finished()
 
                 win.quit_application()
                 app.processEvents()
@@ -2579,7 +2592,7 @@ class SmokeTests(unittest.TestCase):
             )
             failed: list[str] = []
             dl.download_failed.connect(failed.append)
-            with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_resp):
+            with mock.patch("core.updater._HTTPS_OPENER.open", return_value=fake_resp):
                 dl.run()
             self.assertEqual(len(failed), 1)
             self.assertFalse((tmp_path / STAGED_EXE_FILENAME).exists())
@@ -2596,12 +2609,12 @@ class SmokeTests(unittest.TestCase):
             hdrs={"X-RateLimit-Remaining": "0"},  # type: ignore[arg-type]
             fp=io.BytesIO(b"{}"),
         )
-        with mock.patch("core.updater.urllib.request.urlopen", side_effect=rate_err):
+        with mock.patch("core.updater._HTTPS_OPENER.open", side_effect=rate_err):
             checker.run()
         self.assertEqual(len(errors), 1)
         self.assertIn("403", errors[0])
 
-        with mock.patch("core.updater.urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+        with mock.patch("core.updater._HTTPS_OPENER.open", side_effect=urllib.error.URLError("offline")):
             checker.run()
         self.assertEqual(len(errors), 2)
 
@@ -2609,7 +2622,7 @@ class SmokeTests(unittest.TestCase):
         fake_api_resp = mock.MagicMock()
         fake_api_resp.__enter__.return_value = fake_api_resp
         fake_api_resp.read.return_value = no_exe_payload
-        with mock.patch("core.updater.urllib.request.urlopen", return_value=fake_api_resp):
+        with mock.patch("core.updater._HTTPS_OPENER.open", return_value=fake_api_resp):
             checker.run()
         self.assertEqual(len(errors), 3)
 

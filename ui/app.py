@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
+
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QCloseEvent, QIcon, QKeySequence, QShortcut, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from backend.qt_bridge import BackendController
+from core import win_input
 from core.i18n import language_changed, tr
 from core.paths import resource_path
 from core.version import APP_VERSION
@@ -43,6 +46,7 @@ class RobloxMacroApp(QMainWindow):
         self.service = self.controller.service
         self._force_quit = False
         self._tray_notified_once = False
+        self._has_shown = False
 
         self._setup_window_flags()
         self._build_ui()
@@ -301,12 +305,20 @@ class RobloxMacroApp(QMainWindow):
 
     def _apply_always_on_top(self, enabled: bool) -> None:
         self.titlebar.set_pinned(enabled)
+        if sys.platform == "win32" and self._has_shown:
+            win_input.set_window_topmost(int(self.winId()), enabled)
+            return
+
         was_visible = self.isVisible()
         current_topmost = bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
         if current_topmost != enabled:
             self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, enabled)
             if was_visible:
                 self.show()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        self._has_shown = True
+        super().showEvent(event)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (

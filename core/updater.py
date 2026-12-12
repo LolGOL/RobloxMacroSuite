@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import os
@@ -30,8 +31,32 @@ MIN_UPDATE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_UPDATE_SIZE_BYTES = 250 * 1024 * 1024  # 250 MB
 REQUEST_TIMEOUT_SEC = 8
 USER_AGENT = "RobloxMacroSuite"
+_MAX_CHECKSUM_BYTES = 1024
 
 _SEMVER_CORE_RE = re.compile(r"^[vV]?\s*(\d+(?:\.\d+)*)(.*)$")
+_GITHUB_DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})", re.IGNORECASE)
+_CHECKSUM_FILE_RE = re.compile(r"([0-9a-fA-F]{64})(?:[ \t]+[^\r\n]+)?")
+
+
+def _require_https(url: str) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError(tr("set.upd_invalid_url"))
+
+
+class _HTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str,
+    ) -> urllib.request.Request | None:
+        try:
+            _require_https(newurl)
+        except ValueError:
+            fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_HTTPS_OPENER = urllib.request.build_opener(_HTTPSRedirectHandler())
 
 
 @dataclass(frozen=True)
@@ -45,6 +70,8 @@ class UpdateInfo:
     asset_name: str = TARGET_ASSET_NAME
     asset_size: int = 0
     html_url: str = ""
+    asset_digest: str | None = None
+    checksum_url: str | None = None
 
 
 def _parse_semver(version_str: str) -> tuple[tuple[int, ...], str] | None:
@@ -124,6 +151,8 @@ def parse_github_release(
     download_url = ""
     found_name = asset_name
     asset_size = 0
+    asset_digest = None
+    checksum_url = None
 
     if isinstance(assets, list):
         target_lower = asset_name.lower()
@@ -143,6 +172,15 @@ def parse_github_release(
         if chosen is not None:
             found_name = str(chosen.get("name") or asset_name).strip()
             download_url = str(chosen.get("browser_download_url") or "").strip()
+            digest = chosen.get("digest")
+            if digest is not None:
+                asset_digest = str(digest)
+            else:
+                checksum_name = f"{found_name}.sha256".lower()
+                for asset in assets:
+                    if isinstance(asset, dict) and str(asset.get("name") or "").strip().lower() == checksum_name:
+                        checksum_url = str(asset.get("browser_download_url") or "").strip()
+                        break
             try:
                 asset_size = int(chosen.get("size") or 0)
             except (TypeError, ValueError):
@@ -156,6 +194,8 @@ def parse_github_release(
         asset_name=found_name,
         asset_size=asset_size,
         html_url=html_url,
+        asset_digest=asset_digest,
+        checksum_url=checksum_url,
     )
 
 
@@ -203,7 +243,7 @@ class UpdateCheckWorker(QThread):
             },
             method="GET",
         )
-        with urllib.request.urlopen(request, timeout=self.timeout) as response:
+        with _HTTPS_OPENER.open(request, timeout=self.timeout) as response:
             with self._lock:
                 self._active_response = response
             try:
@@ -271,10 +311,15 @@ class UpdateDownloadWorker(QThread):
         min_size_bytes: int = MIN_UPDATE_SIZE_BYTES,
         max_size_bytes: int = MAX_UPDATE_SIZE_BYTES,
         parent: QObject | None = None,
+        *,
+        asset_digest: str | None = None,
+        checksum_url: str | None = None,
     ) -> None:
         super().__init__(parent)
         self.download_url = str(download_url or "").strip()
         self.expected_size = max(0, int(expected_size or 0))
+        self.asset_digest = asset_digest
+        self.checksum_url = checksum_url
         self._explicit_target_dir = target_dir is not None
         self.target_dir = Path(target_dir) if target_dir is not None else Path(sys.executable).resolve().parent
         self.timeout = float(timeout)
@@ -307,23 +352,45 @@ class UpdateDownloadWorker(QThread):
             fallback_dir.mkdir(parents=True, exist_ok=True)
             return fallback_dir / STAGED_EXE_FILENAME
 
+    def _expected_sha256(self) -> str | None:
+        if self.asset_digest is not None:
+            match = _GITHUB_DIGEST_RE.fullmatch(self.asset_digest)
+        elif self.checksum_url is not None:
+            _require_https(self.checksum_url)
+            request = urllib.request.Request(self.checksum_url, headers={"User-Agent": USER_AGENT})
+            with _HTTPS_OPENER.open(request, timeout=self.timeout) as response:
+                with self._lock:
+                    self._active_response = response
+                try:
+                    raw = response.read(_MAX_CHECKSUM_BYTES + 1)
+                finally:
+                    with self._lock:
+                        self._active_response = None
+            match = (
+                _CHECKSUM_FILE_RE.fullmatch(raw.decode("ascii").strip())
+                if len(raw) <= _MAX_CHECKSUM_BYTES and raw.isascii()
+                else None
+            )
+        else:
+            logger.warning("Release has no SHA-256 checksum; checking update size and MZ header only")
+            return None
+
+        if match is None:
+            raise ValueError(tr("set.upd_bad_checksum"))
+        return match[1].lower()
+
     def run(self) -> None:
-        parsed = urlparse(self.download_url)
-        if parsed.scheme not in ("https", "http") or not parsed.netloc:
-            self.download_failed.emit(tr("set.upd_invalid_url"))
-            return
-
-        staged_path = self.target_dir / STAGED_EXE_FILENAME
-        request = urllib.request.Request(
-            self.download_url,
-            headers={"User-Agent": USER_AGENT},
-            method="GET",
-        )
-
-        self.progress_changed.emit(0)
+        staged_path: Path | None = None
         try:
+            _require_https(self.download_url)
+            self.progress_changed.emit(0)
+            expected_sha256 = self._expected_sha256()
+            if self.isInterruptionRequested():
+                return
+            sha256 = hashlib.sha256()
+            request = urllib.request.Request(self.download_url, headers={"User-Agent": USER_AGENT})
             staged_path = self._resolve_staged_path()
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with _HTTPS_OPENER.open(request, timeout=self.timeout) as response:
                 with self._lock:
                     self._active_response = response
                 try:
@@ -343,12 +410,14 @@ class UpdateDownloadWorker(QThread):
                             chunk = response.read(65536)
                             if not chunk:
                                 break
-                            if len(head_sample) < 64:
-                                head_sample += chunk[: 64 - len(head_sample)]
+                            if len(head_sample) < 2:
+                                head_sample += chunk[: 2 - len(head_sample)]
                             downloaded += len(chunk)
                             if downloaded > self.max_size_bytes:
                                 raise ValueError(tr("set.upd_too_large"))
                             fh.write(chunk)
+                            if expected_sha256 is not None:
+                                sha256.update(chunk)
                             if total_size > 0:
                                 pct = min(100, int((downloaded * 100) / total_size))
                                 if pct != last_pct:
@@ -358,31 +427,27 @@ class UpdateDownloadWorker(QThread):
                     with self._lock:
                         self._active_response = None
 
-            if head_sample.lstrip().lower().startswith((b"<!doctype", b"<html", b"{")):
-                staged_path.unlink(missing_ok=True)
-                self.download_failed.emit(tr("set.upd_bad_payload"))
-                return
+            if head_sample != b"MZ":
+                raise ValueError(tr("set.upd_bad_payload"))
 
             actual_size = staged_path.stat().st_size if staged_path.is_file() else 0
-            if content_length > 0 and actual_size != content_length:
-                staged_path.unlink(missing_ok=True)
-                self.download_failed.emit(tr("set.upd_truncated", actual=actual_size, expected=content_length))
-                return
+            for expected in (content_length, self.expected_size):
+                if expected > 0 and actual_size != expected:
+                    raise ValueError(tr("set.upd_truncated", actual=actual_size, expected=expected))
             if actual_size <= self.min_size_bytes:
-                staged_path.unlink(missing_ok=True)
-                self.download_failed.emit(
+                raise ValueError(
                     f"Downloaded file is too small ({actual_size} bytes <= {self.min_size_bytes} bytes)"
                 )
-                return
+            if expected_sha256 is not None and sha256.hexdigest() != expected_sha256:
+                raise ValueError(tr("set.upd_bad_checksum"))
+            if self.isInterruptionRequested():
+                raise InterruptedError("Download cancelled")
 
             self.progress_changed.emit(100)
             self.download_finished.emit(str(staged_path))
-        except InterruptedError as exc:
-            staged_path.unlink(missing_ok=True)
-            if not self.isInterruptionRequested():
-                self.download_failed.emit(str(exc))
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            staged_path.unlink(missing_ok=True)
+        except (OSError, ValueError) as exc:
+            if staged_path is not None:
+                staged_path.unlink(missing_ok=True)
             if not self.isInterruptionRequested():
                 self.download_failed.emit(str(exc) or type(exc).__name__)
 

@@ -67,6 +67,12 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 
 ---
 
+## 🚀 Release v1.4.3
+
+* **Always on Top:** Switched to native Windows Z-order updates after the first show to prevent flicker when toggling the pin.
+* **Macro Player:** Retries failed key and mouse button releases during cleanup.
+* **Auto-Updater:** Requires HTTPS and verifies SHA-256 when a checksum is available. Releases now include a `.sha256` file.
+
 ## 🚀 Release v1.4.2 — Stability, Thread-Safety & WinAPI Optimizations
 
 ### 🛠 Critical Bugfixes
@@ -85,7 +91,7 @@ Designed around a compact **Calm Obsidian** dark interface (`PySide6`) with zero
 
 ## 🆚 Why Roblox Macro Suite vs. TinyTask?
 
-| Feature | TinyTask | Roblox Macro Suite `v1.4.2` |
+| Feature | TinyTask | Roblox Macro Suite `v1.4.3` |
 | :--- | :---: | :---: |
 | **Window-Relative Coords (Multi-Resolution)** | ❌ Fixed screen pixels | ✅ Auto-scales to any window size |
 | **Image Search + Turbo / Keypress Triggers** | ❌ | ✅ Built-in Region Snipper + `base64` templates |

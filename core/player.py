@@ -107,22 +107,23 @@ class MacroPlayer:
 
     def _release_all_inputs(self) -> None:
         with self._input_lock:
-            keys_snapshot = list(self._held_keys.items())
-            self._held_keys.clear()
-            buttons_snapshot = list(self._held_buttons)
-            self._held_buttons.clear()
+            for track_id, (scan_code, extended, vk) in list(self._held_keys.items()):
+                try:
+                    if win_input.key_up(key_name=track_id, scan_code=scan_code, extended=extended, vk=vk):
+                        del self._held_keys[track_id]
+                    else:
+                        logger.warning("Failed to release key %s", track_id)
+                except Exception as exc:
+                    logger.warning("Failed to release key %s: %s", track_id, exc)
 
-        for key_name, (scan_code, extended, vk) in keys_snapshot:
-            try:
-                win_input.key_up(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
-            except Exception as exc:
-                logger.warning("Failed to release key %s: %s", key_name, exc)
-
-        for btn in buttons_snapshot:
-            try:
-                win_input.mouse_up(button=btn)
-            except Exception as exc:
-                logger.warning("Failed to release button %s: %s", btn, exc)
+            for btn in tuple(self._held_buttons):
+                try:
+                    if win_input.mouse_up(button=btn):
+                        self._held_buttons.remove(btn)
+                    else:
+                        logger.warning("Failed to release button %s", btn)
+                except Exception as exc:
+                    logger.warning("Failed to release button %s: %s", btn, exc)
 
     def _wait_if_roblox_inactive(self, require_roblox: bool | Callable[[], bool]) -> bool:
         """Block until Roblox is active or stopped. Returns False if stopped."""
@@ -265,9 +266,9 @@ class MacroPlayer:
                 if (scan_code or vk)
                 else ""
             )
-            ok = win_input.key_up(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
-            if track_id:
-                with self._input_lock:
+            with self._input_lock:
+                ok = win_input.key_up(key_name=key_name, scan_code=scan_code, extended=extended, vk=vk)
+                if ok and track_id:
                     self._held_keys.pop(track_id, None)
         elif stype == "mouse_move":
             if step.get("x") is None or step.get("y") is None:
@@ -291,9 +292,10 @@ class MacroPlayer:
             if is_win_rel and (step.get("x") is None or step.get("y") is None):
                 return False
             btn = str(step.get("button") or "left").strip().lower() or "left"
-            ok = win_input.mouse_up(btn, step.get("x"), step.get("y"))
             with self._input_lock:
-                self._held_buttons.discard(btn)
+                ok = win_input.mouse_up(btn, step.get("x"), step.get("y"))
+                if ok:
+                    self._held_buttons.discard(btn)
         elif stype == "mouse_scroll":
             if is_win_rel and (step.get("x") is None or step.get("y") is None):
                 return False
@@ -512,14 +514,16 @@ class MacroPlayer:
                     self._held_keys[key_name] = (None, None, None)
             if pressed:
                 interrupted = self._stop_event.wait(0.03)
-                win_input.key_up(key_name=key_name)
                 with self._input_lock:
-                    self._held_keys.pop(key_name, None)
+                    pressed = win_input.key_up(key_name=key_name)
+                    if pressed:
+                        self._held_keys.pop(key_name, None)
                 if interrupted:
                     return False, True
-                self._emit_status(
-                    tr("player.image_key_pressed", key=key_name.upper(), x=cx, y=cy, conf=int(round(conf * 100)))
-                )
+                if pressed:
+                    self._emit_status(
+                        tr("player.image_key_pressed", key=key_name.upper(), x=cx, y=cy, conf=int(round(conf * 100)))
+                    )
             else:
                 logger.warning("Image step 'click_image' failed to press key '%s'", key_name)
             return pressed, False
@@ -559,12 +563,14 @@ class MacroPlayer:
                 self._held_buttons.add("left")
         if clicked:
             interrupted = self._stop_event.wait(0.03)
-            win_input.mouse_up("left")
             with self._input_lock:
-                self._held_buttons.discard("left")
+                clicked = win_input.mouse_up("left")
+                if clicked:
+                    self._held_buttons.discard("left")
             if interrupted:
                 return False, True
-            self._emit_status(tr("player.image_clicked", x=cx, y=cy, conf=int(round(conf * 100))))
+            if clicked:
+                self._emit_status(tr("player.image_clicked", x=cx, y=cy, conf=int(round(conf * 100))))
         return clicked, False
 
     def _plan_smooth_move(self, step: dict[str, Any], base_delay: float, speed: float) -> tuple[float, float]:

@@ -26,6 +26,11 @@ INPUT_HARDWARE = 2
 VK_MENU = 0x12
 SW_MINIMIZE = 6
 SW_RESTORE = 9
+HWND_TOPMOST = -1
+HWND_NOTOPMOST = -2
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOACTIVATE = 0x0010
 
 KEYEVENTF_EXTENDEDKEY = 0x0001
 KEYEVENTF_KEYUP = 0x0002
@@ -110,6 +115,8 @@ user32.SendInput.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
 user32.SendInput.restype = wintypes.UINT
 user32.GetForegroundWindow.argtypes = ()
 user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+user32.SetWindowPos.restype = wintypes.BOOL
 user32.IsWindow.argtypes = (wintypes.HWND,)
 user32.IsWindow.restype = wintypes.BOOL
 user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
@@ -512,6 +519,13 @@ def get_virtual_screen_metrics() -> VirtualScreenMetrics:
 def get_foreground_hwnd() -> int:
     """Return raw HWND of the current foreground window (zero process-lookup overhead)."""
     return int(user32.GetForegroundWindow() or 0)
+
+
+def set_window_topmost(hwnd: int, enabled: bool) -> None:
+    """Change the native Z-order while preserving geometry and focus."""
+    insert_after = HWND_TOPMOST if enabled else HWND_NOTOPMOST
+    if not user32.SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE):
+        logger.warning("SetWindowPos failed to set topmost=%s for HWND %s", enabled, hwnd)
 
 
 @contextmanager
