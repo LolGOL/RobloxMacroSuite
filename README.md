@@ -54,7 +54,7 @@ Save a recording as a reusable profile and adjust individual steps as the layout
 
 ## Download
 
-Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) before running the portable build. See [GitHub Releases](https://github.com/LolGOL/RobloxMacroSuite/releases) for available builds. For a move from v1.4.4 or v1.4.5 to v1.4.6, follow the [manual upgrade steps](docs/releases/v1.4.6.md#upgrade-instructions).
+Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) before running the portable build. Download the portable build from the [v1.4.6 release page](https://github.com/LolGOL/RobloxMacroSuite/releases/tag/v1.4.6). For a move from v1.4.4 or v1.4.5 to v1.4.6, follow the [manual upgrade steps](docs/releases/v1.4.6.md#upgrade-instructions).
 
 Use the [source setup](#run-from-source) to inspect, develop, or build the application. See [all releases](https://github.com/LolGOL/RobloxMacroSuite/releases) for version history and update notes.
 
@@ -154,7 +154,7 @@ After [installing the source dependencies](#run-from-source), run the unit suite
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Run `.\build.bat` to test and build the single-file `dist\v1.4.6\RobloxMacroSuite.exe` with PyInstaller and [RobloxMacroSuite.spec](RobloxMacroSuite.spec). The [Release Build workflow](.github/workflows/release.yml) runs on Windows for version tags and manual dispatch. It tests, builds, and generates a SHA-256 checksum. Manual runs upload the candidate and its checksums for testing. Version-tag runs prepare a GitHub Release draft with the EXE, checksums, and relinking kit.
+Run `.\build.bat` to test and build the single-file `dist\v1.4.6\RobloxMacroSuite.exe` with PyInstaller and [RobloxMacroSuite.spec](RobloxMacroSuite.spec). The [Release Build workflow](.github/workflows/release.yml) runs on Windows for version tags and manual dispatch. It tests, builds, and generates a SHA-256 checksum. Manual runs upload the candidate and its checksums for testing. Version-tag runs can build a new release draft. For v1.4.6, the release uses the accepted Windows build and its matching checksums and relinking kit.
 
 ## FAQ
 

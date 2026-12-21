@@ -54,7 +54,7 @@
 
 ## Скачивание
 
-Перед запуском портативной сборки установите [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe). Доступные сборки перечислены на [странице релизов](https://github.com/LolGOL/RobloxMacroSuite/releases). Для перехода с v1.4.4 или v1.4.5 на v1.4.6 используйте [инструкцию ручного обновления](docs/releases/v1.4.6.md#переход-на-v146).
+Перед запуском портативной сборки установите [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe). Портативную сборку можно скачать со [страницы релиза v1.4.6](https://github.com/LolGOL/RobloxMacroSuite/releases/tag/v1.4.6). Для перехода с v1.4.4 или v1.4.5 на v1.4.6 используйте [инструкцию ручного обновления](docs/releases/v1.4.6.md#переход-на-v146).
 
 Используйте [запуск из исходников](#запуск-из-исходников), если хотите изучить код, внести изменения или собрать приложение. История версий и заметки об обновлениях доступны на странице [всех релизов](https://github.com/LolGOL/RobloxMacroSuite/releases).
 
@@ -154,7 +154,7 @@ python main.py
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Команда `.\build.bat` запускает тесты и собирает однофайловый `dist\v1.4.6\RobloxMacroSuite.exe` через PyInstaller по [RobloxMacroSuite.spec](RobloxMacroSuite.spec). [Workflow Release Build](.github/workflows/release.yml) работает на Windows для тегов версий и при ручном запуске. Он выполняет тесты, сборку и вычисляет SHA-256. Ручной запуск сохраняет сборку-кандидат и её контрольные суммы для проверки. Запуск по тегу версии готовит черновик GitHub Release с EXE, контрольными суммами и комплектом перекомпоновки.
+Команда `.\build.bat` запускает тесты и собирает однофайловый `dist\v1.4.6\RobloxMacroSuite.exe` через PyInstaller по [RobloxMacroSuite.spec](RobloxMacroSuite.spec). [Workflow Release Build](.github/workflows/release.yml) работает на Windows для тегов версий и при ручном запуске. Он выполняет тесты, сборку и вычисляет SHA-256. Ручной запуск сохраняет сборку-кандидат и её контрольные суммы для проверки. Запуск по тегу версии может собрать новый черновик релиза. В релизе v1.4.6 используется принятая Windows-сборка с её контрольными суммами и комплектом перекомпоновки.
 
 ## Частые вопросы
 
