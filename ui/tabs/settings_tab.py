@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 import logging
 
 from PySide6.QtCore import QSignalBlocker, Qt, QUrl, Signal
@@ -27,9 +28,15 @@ from core.updater import (
     UpdateCheckWorker,
     UpdateDownloadWorker,
     UpdateInfo,
-    apply_windows_update_and_restart,
+    VerifiedUpdate,
 )
 from core.version import APP_VERSION, GITHUB_REPO
+from core.windows_update import (
+    MissingRuntimeError,
+    VC_RUNTIME_URL,
+    apply_windows_update_and_restart,
+    update_log_path,
+)
 from ui.theme import TOKENS, make_mono_font
 from ui.widgets import AnimatedToggleSwitch, HotkeyBadgeButton, PanelSection
 
@@ -57,6 +64,7 @@ class SettingsTab(QWidget):
         self._update_state: str = "idle"
         self._last_update_info: UpdateInfo | None = None
         self._last_update_error: str = ""
+        self._runtime_missing = False
         self._download_pct: int = 0
 
         self._build_ui()
@@ -229,6 +237,11 @@ class SettingsTab(QWidget):
         self._about_title.setObjectName("sectionTitle")
         about_hdr.addWidget(self._about_title, 1)
 
+        self._update_log_btn = QPushButton(tr("set.upd_log"), about_sec)
+        self._update_log_btn.setObjectName("presetBtn")
+        self._update_log_btn.clicked.connect(self._open_update_log)
+        about_hdr.addWidget(self._update_log_btn)
+
         self._licenses = QPushButton(tr("set.licenses"), about_sec)
         self._licenses.setObjectName("presetBtn")
         self._licenses.clicked.connect(self._show_licenses)
@@ -244,6 +257,8 @@ class SettingsTab(QWidget):
         upd_row.setSpacing(6)
         self.update_status_lbl = QLabel(tr("set.upd_idle"), about_sec)
         self.update_status_lbl.setObjectName("mutedLabel")
+        self.update_status_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.update_status_lbl.setOpenExternalLinks(True)
         self.update_status_lbl.setWordWrap(True)
         self.update_status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         upd_row.addWidget(self.update_status_lbl, 1)
@@ -459,7 +474,7 @@ class SettingsTab(QWidget):
             color = TOKENS.ink_primary
         elif state == "restarting":
             text = tr("set.upd_restarting")
-            color = TOKENS.signal_active
+            color = TOKENS.ink_primary
         elif state == "exe_only":
             text = tr("set.upd_exe_only")
             color = TOKENS.ink_secondary
@@ -470,20 +485,31 @@ class SettingsTab(QWidget):
             text = tr("set.upd_idle")
             color = TOKENS.ink_secondary
 
-        self.update_status_lbl.setText(text)
+        show_runtime_link = state == "error" and self._runtime_missing
+        if show_runtime_link:
+            link = f'<a href="{VC_RUNTIME_URL}">{escape(tr("set.upd_runtime_link"))}</a>'
+            self.update_status_lbl.setTextFormat(Qt.TextFormat.RichText)
+            self.update_status_lbl.setText(escape(text).replace(VC_RUNTIME_URL, link))
+        else:
+            self.update_status_lbl.setTextFormat(Qt.TextFormat.PlainText)
+            self.update_status_lbl.setText(text)
         self.update_status_lbl.setStyleSheet(f"color: {color};")
-        tip = info.changelog if (info is not None and info.changelog) else text
+        tip = info.changelog if (state == "available" and info is not None and info.changelog) else text
         self.update_status_lbl.setToolTip(tip)
+        self._update_log_btn.setText(tr("set.upd_log"))
+        self._update_log_btn.setVisible(is_frozen() and update_log_path().is_file())
+
+    def _open_update_log(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(update_log_path())))
 
     def check_for_updates(self) -> None:
-        if self._check_worker is not None and self._check_worker.isRunning():
-            return
-        if self._download_worker is not None and self._download_worker.isRunning():
+        if self._check_worker is not None or self._download_worker is not None:
             return
 
         self._last_update_info = None
         self._update_state = "checking"
         self._last_update_error = ""
+        self._runtime_missing = False
         self.check_update_btn.setEnabled(False)
         self._install_row_widget.hide()
         self._refresh_update_status_text()
@@ -528,7 +554,7 @@ class SettingsTab(QWidget):
         info = self._last_update_info
         if info is None or not info.download_url:
             return
-        if self._download_worker is not None and self._download_worker.isRunning():
+        if self._download_worker is not None:
             return
         if not is_frozen():
             self._update_state = "exe_only"
@@ -537,6 +563,7 @@ class SettingsTab(QWidget):
             return
 
         self._download_pct = 0
+        self._runtime_missing = False
         self._update_state = "downloading"
         self.check_update_btn.setEnabled(False)
         self.install_update_btn.setEnabled(False)
@@ -565,22 +592,24 @@ class SettingsTab(QWidget):
         self.update_progress_bar.setValue(self._download_pct)
         self._refresh_update_status_text()
 
-    def _on_download_finished(self, staged_path: str) -> None:
+    def _on_download_finished(self, update: VerifiedUpdate) -> None:
+        worker = self._download_worker
+        if worker is None or not worker.take_verified_update(update):
+            return
         try:
-            applied = apply_windows_update_and_restart(staged_path)
+            apply_windows_update_and_restart(update)
+        except MissingRuntimeError as exc:
+            self._runtime_missing = True
+            self._on_download_failed(str(exc))
+            return
         except Exception as exc:
             logger.exception("Failed to stage Windows update restart: %s", exc)
             self._on_download_failed(str(exc) or type(exc).__name__)
             return
-        if applied:
-            self._update_state = "restarting"
-            self._refresh_update_status_text()
-            self.controller.toastRequested.emit(tr("set.upd_restarting"), "success")
-            self.restartRequested.emit()
-        else:
-            self._update_state = "exe_only"
-            self._refresh_update_status_text()
-            self.controller.toastRequested.emit(tr("set.upd_exe_only"), "info")
+        self._update_state = "restarting"
+        self._refresh_update_status_text()
+        self.controller.toastRequested.emit(tr("set.upd_restarting"), "info")
+        self.restartRequested.emit()
 
     def _on_download_failed(self, err: str) -> None:
         self._last_update_error = err
@@ -604,8 +633,8 @@ class SettingsTab(QWidget):
                 except Exception:
                     pass
             worker.finished.connect(worker.deleteLater)
+            worker.cancel()
             if worker.isRunning():
-                worker.cancel()
                 worker.wait(1500)
         self._check_worker = None
         self._download_worker = None

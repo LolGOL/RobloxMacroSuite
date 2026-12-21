@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-import json
 import logging
 import math
 from pathlib import Path
@@ -16,6 +15,8 @@ logger = logging.getLogger(__name__)
 
 from core import roblox_detector, win_input
 from core.autoclicker import ACTIVATION_HOLD, AutoClickerWorker
+from core.diagnostics import LOCAL
+from core.input_ownership import InputOwnership
 from core.i18n import init_language, set_language, tr
 from core.config_manager import (
     ConfigManager,
@@ -33,6 +34,7 @@ from core.player import (
     MacroPlayer,
 )
 from core.profile_manager import ProfileManager
+from core.step_types import SUPPORTED_STEP_TYPES
 from core.recorder import MacroRecorder
 from core.roblox_detector import RobloxState
 from backend import autostart
@@ -129,7 +131,7 @@ def _safe_float(val: Any, default: float) -> float:
     try:
         num = float(val)
         return num if math.isfinite(num) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -298,6 +300,7 @@ class MacroSuiteService:
         init_language(self.app_config.get("language"))
 
         self.current_profile_name: str | None = None
+        self._profile_metadata: dict[str, Any] = {}
         self.steps: list[dict[str, Any]] = []
         self.macro_settings: dict[str, Any] = dict(DEFAULT_MACRO_SETTINGS)
         self._state_lock = threading.RLock()
@@ -306,34 +309,43 @@ class MacroSuiteService:
 
         self._last_roblox_action_ts: float = time.monotonic()
         self._last_uipi_emit_ts: float = 0.0
+        self._uipi_lock = threading.Lock()
         self._wd_resume_macro: bool = False
         self._wd_resume_afk: bool = False
         self._wd_resume_autoclicker: bool = False
         self._wd_cancelled_by_user: bool = False
         self._shutting_down: bool = False
+        self._task_epoch = 0
+        self._watchdog_epoch = 0
+        self._wd_attempt_epoch: tuple[int, int] | None = None
+        self._autoclicker_stop_epoch = 0
 
         self.recorder = MacroRecorder(
             ignored_keys=self._ignored_keys_from_hotkeys(),
             on_step=self._handle_recorded_step,
         )
+        inputs = InputOwnership()
         self.player = MacroPlayer(
             on_status=self._emit_status,
             on_finished=self._handle_playback_finished,
             on_step=self._handle_playback_step,
             on_input_success=self._handle_roblox_action,
             on_uipi_blocked=self._handle_uipi_blocked,
+            inputs=inputs,
         )
         self.anti_afk = AntiAFKWorker(
             on_status=self._emit_status,
             on_action=self._handle_anti_afk_action,
             on_finished=self._handle_anti_afk_finished,
             on_uipi_blocked=self._handle_uipi_blocked,
+            inputs=inputs,
         )
         self.autoclicker = AutoClickerWorker(
             on_status=self._emit_status,
             on_finished=self._emit_state_changed,
             on_input_success=self._handle_roblox_action,
             on_uipi_blocked=self._handle_uipi_blocked,
+            inputs=inputs,
         )
         self.watchdog = ReconnectWatchdog(
             get_config=self._get_reconnect_config_snapshot,
@@ -342,6 +354,7 @@ class MacroSuiteService:
             on_toast=self._emit_toast,
             on_before_relaunch=self._handle_watchdog_before_relaunch,
             on_reconnected=self._handle_watchdog_reconnected,
+            inputs=inputs,
         )
         self.hotkey_service = GlobalHotkeyService(
             bindings=self.hotkeys,
@@ -476,7 +489,7 @@ class MacroSuiteService:
     def _handle_uipi_blocked(self) -> None:
         now = time.monotonic()
         should_emit = False
-        with self._state_lock:
+        with self._uipi_lock:
             if (now - self._last_uipi_emit_ts) >= 5.0:
                 self._last_uipi_emit_ts = now
                 should_emit = True
@@ -493,24 +506,56 @@ class MacroSuiteService:
     def resume_hotkeys(self) -> None:
         self.hotkey_service.resume()
 
+    @property
+    def task_epoch(self) -> int:
+        with self._state_lock:
+            return self._task_epoch
+
+    def accepts_task_epoch(self, epoch: int) -> bool:
+        with self._state_lock:
+            return not self._shutting_down and self._task_epoch == epoch
+
+    def _clear_watchdog_resume(self) -> None:
+        self._wd_resume_macro = False
+        self._wd_resume_afk = False
+        self._wd_resume_autoclicker = False
+        self._wd_attempt_epoch = None
+
+    def _allow_future_watchdog_resume(self) -> None:
+        if self._wd_cancelled_by_user:
+            self._watchdog_epoch += 1
+            self._clear_watchdog_resume()
+            self._wd_cancelled_by_user = False
+
+    def cancel_task_starts(self) -> int:
+        """Invalidate starts already queued before a manual Stop."""
+        with self._state_lock:
+            self._task_epoch += 1
+            self._state_revision += 1
+            self._wd_cancelled_by_user = True
+            self._clear_watchdog_resume()
+            return self._task_epoch
+
     def shutdown(self) -> None:
         with self._state_lock:
+            if self._shutting_down:
+                return
             self._shutting_down = True
-            self._wd_resume_macro = False
-            self._wd_resume_afk = False
-            self._wd_resume_autoclicker = False
+            self.cancel_task_starts()
         self.hotkey_service.stop()
         win_input.set_input_blocked_callback(None)
+        workers = (self.watchdog, self.autoclicker, self.player, self.anti_afk)
+        for worker in workers:
+            worker.stop(wait=False)
         if self.recorder.is_recording:
             self.recorder.stop()
-        self.watchdog.stop(wait=False)
-        self.autoclicker.stop(wait=False)
-        self.player.stop(wait=False)
-        self.anti_afk.stop(wait=False)
-        self.watchdog.stop(wait=True, timeout=1.5)
-        self.autoclicker.stop(wait=True, timeout=1.5)
-        self.player.stop(wait=True, timeout=1.5)
-        self.anti_afk.stop(wait=True, timeout=1.5)
+        deadline = time.monotonic() + 0.6
+        for worker in workers:
+            worker.stop(wait=True, timeout=max(0.0, deadline - time.monotonic()))
+        # A worker may still be inside screen capture. Its stop flag prevents
+        # further presses while we release any remaining inputs before exiting.
+        for worker in workers:
+            worker._release_all_inputs()
 
     def update_hotkey(self, action: str, new_spec: str) -> tuple[bool, str]:
         if action not in ("record", "play", "stop", "autoclicker", "anti_afk"):
@@ -580,32 +625,34 @@ class MacroSuiteService:
         if not names:
             with self._state_lock:
                 self.current_profile_name = None
+                self._profile_metadata = {}
                 self.steps = []
             return None
         with self._state_lock:
             preferred = self.app_config.get("last_profile")
         target = preferred if preferred in names else names[0]
         try:
-            self.load_profile(target)
+            self.load_profile(target, persist_selection=False)
             return target
         except Exception as exc:
-            logger.warning("Failed to load initial profile '%s': %s", target, exc)
+            logger.warning("Could not activate the initial macro profile", extra=LOCAL)
             with self._state_lock:
                 self.current_profile_name = None
+                self._profile_metadata = {}
                 self.steps = []
                 self.macro_settings = dict(DEFAULT_MACRO_SETTINGS)
                 self._is_dirty = False
             self._emit_toast(f"{target}: {exc}", "warning")
             return None
 
-    def load_profile(self, name: str) -> dict[str, Any]:
+    def load_profile(self, name: str, *, persist_selection: bool = True) -> dict[str, Any]:
         if self.is_recording or self.is_playing:
             raise RuntimeError(tr("svc.stop_before_profile"))
         data = self.profile_manager.load_profile(name)
         settings = data.get("settings") or {}
         if not isinstance(settings, dict):
             settings = {}
-        next_settings = dict(DEFAULT_MACRO_SETTINGS)
+        next_settings = {**settings, **DEFAULT_MACRO_SETTINGS}
         if "loops" in settings:
             next_settings["loops"] = max(1, _safe_int(settings["loops"], 1))
         if "infinite" in settings:
@@ -621,14 +668,20 @@ class MacroSuiteService:
         next_settings["smooth_mouse"] = bool(settings.get("smooth_mouse", False))
 
         with self._state_lock:
-            self.current_profile_name = data["name"]
+            loaded_name = self.profile_manager.sanitize_name(name)
+            next_app_config = {**self.app_config, "last_profile": loaded_name}
+            if persist_selection and next_app_config != self.app_config:
+                self.config_manager.save_app(next_app_config)
+            self.current_profile_name = loaded_name
+            self._profile_metadata = {
+                key: value for key, value in data.items()
+                if key not in ("name", "version", "settings", "steps")
+            }
             self.steps = list(data.get("steps") or [])
             self.macro_settings = next_settings
             self._is_dirty = False
             self._state_revision += 1
-            self.app_config["last_profile"] = self.current_profile_name
-            self.config_manager.save_app(dict(self.app_config))
-            loaded_name = self.current_profile_name
+            self.app_config = next_app_config
             loaded_count = len(self.steps)
         self._emit_status(tr("svc.profile_loaded", name=loaded_name, count=loaded_count))
         self._emit_state_changed()
@@ -641,7 +694,8 @@ class MacroSuiteService:
         with self._state_lock:
             steps_copy = [dict(s) for s in self.steps]
             settings_copy = self._export_macro_settings()
-        self.profile_manager.save_profile(safe, steps_copy, settings_copy)
+            metadata = dict(self._profile_metadata)
+        self.profile_manager.save_profile(safe, steps_copy, settings_copy, metadata=metadata)
         with self._state_lock:
             self.current_profile_name = safe
             self._is_dirty = False
@@ -693,6 +747,10 @@ class MacroSuiteService:
         self.profile_manager.delete_profile(deleted)
         with self._state_lock:
             self.current_profile_name = None
+            self._profile_metadata = {}
+            self.macro_settings = {
+                key: self.macro_settings[key] for key in DEFAULT_MACRO_SETTINGS
+            }
             self.steps = []
             self._is_dirty = False
             self._state_revision += 1
@@ -707,13 +765,13 @@ class MacroSuiteService:
         dest = Path(target_path)
         with self._state_lock:
             payload = {
+                **self._profile_metadata,
                 "name": self.current_profile_name or dest.stem or "macro",
                 "version": 1,
                 "settings": self._export_macro_settings(),
                 "steps": [dict(s) for s in self.steps],
             }
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        self.profile_manager.write_profile_json(dest, payload)
         self._emit_status(tr("svc.profile_exported", name=dest.name))
         return dest
 
@@ -722,22 +780,9 @@ class MacroSuiteService:
         if self.is_recording or self.is_playing:
             raise RuntimeError(tr("svc.stop_before_import"))
         src = Path(source_path)
-        raw = json.loads(src.read_text(encoding="utf-8"))
-        if isinstance(raw, list):
-            steps_raw = raw
-            settings_raw: dict[str, Any] = {}
-            raw_name = ""
-        elif isinstance(raw, dict):
-            steps_raw = raw.get("steps")
-            if not isinstance(steps_raw, list):
-                raise ValueError(tr("svc.missing_steps"))
-            settings_raw = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
-            raw_name = str(raw.get("name") or "")
-        else:
-            raise ValueError(tr("svc.invalid_profile_fmt"))
-        steps = [ProfileManager.sanitize_step(s) for s in steps_raw if isinstance(s, dict) and s.get("type")]
-
-        base_name = target_name or str(raw_name or src.stem or "imported").strip()
+        profile = self.profile_manager.read_profile(src)
+        steps = profile["steps"]
+        base_name = target_name or profile["name"].strip()
         safe = self.profile_manager.sanitize_name(base_name)
         candidate = safe
         suffix = 2
@@ -745,7 +790,7 @@ class MacroSuiteService:
             candidate = self.profile_manager.sanitize_name(f"{safe}_{suffix}")
             suffix += 1
 
-        self.profile_manager.save_profile(candidate, steps, settings_raw)
+        self.profile_manager.save_profile(candidate, steps, profile["settings"], metadata=profile)
         self.load_profile(candidate)
         self._emit_status(tr("svc.profile_imported", name=candidate, count=len(steps)))
         return candidate
@@ -753,6 +798,7 @@ class MacroSuiteService:
     def _export_macro_settings(self) -> dict[str, Any]:
         with self._state_lock:
             return {
+                **self.macro_settings,
                 "loops": max(1, int(self.macro_settings.get("loops", 1))),
                 "infinite": bool(self.macro_settings.get("infinite", False)),
                 "speed": max(0.1, float(self.macro_settings.get("speed", 1.0))),
@@ -812,6 +858,7 @@ class MacroSuiteService:
                     changed = True
             if changed:
                 self._is_dirty = True
+                self._state_revision += 1
         if changed:
             self._emit_state_changed()
 
@@ -820,7 +867,7 @@ class MacroSuiteService:
         updated = False
         with self._state_lock:
             for idx in indices:
-                if 0 <= idx < len(self.steps):
+                if 0 <= idx < len(self.steps) and self.steps[idx].get("type") in SUPPORTED_STEP_TYPES:
                     self.steps[idx]["delay"] = delay
                     updated = True
             if updated:
@@ -928,7 +975,7 @@ class MacroSuiteService:
         with self._state_lock:
             targets = indices if indices else list(range(len(self.steps)))
             for idx in targets:
-                if 0 <= idx < len(self.steps):
+                if 0 <= idx < len(self.steps) and self.steps[idx].get("type") in SUPPORTED_STEP_TYPES:
                     old_d = float(self.steps[idx].get("delay", 0.0))
                     self.steps[idx]["delay"] = round(max(0.0, old_d * mult), 4)
                     changed = True
@@ -956,7 +1003,7 @@ class MacroSuiteService:
         if self.is_recording or self.is_playing:
             return 0
         with self._state_lock:
-            if not self.steps:
+            if not self.steps or any(step.get("type") not in SUPPORTED_STEP_TYPES for step in self.steps):
                 return 0
             steps_snapshot = [dict(s) for s in self.steps]
         kept: list[dict[str, Any]] = []
@@ -1020,8 +1067,8 @@ class MacroSuiteService:
         return True
 
     # ---- Macro recording & playback ----
-    def toggle_recording(self) -> bool:
-        if self.recorder.is_recording:
+    def toggle_recording(self, *, confirmed_revision: int | None = None) -> bool:
+        if confirmed_revision is None and self.recorder.is_recording:
             self.stop_recording()
             return False
         if self.player.is_playing:
@@ -1029,67 +1076,73 @@ class MacroSuiteService:
             self._emit_toast(tr("svc.stop_play_toast"), "warning")
             return False
 
-        with self._state_lock:
-            self.steps = []
-            self._is_dirty = False
-            self._state_revision += 1
-            record_mouse_move = bool(self.macro_settings.get("record_mouse_move", True))
-            relative_mouse_mode = bool(self.macro_settings.get("relative_mouse_mode", False))
-        self.recorder.ignored_keys = self._ignored_keys_from_hotkeys()
-        self.recorder.start(
-            record_mouse_move=record_mouse_move,
-            relative_mouse_mode=relative_mouse_mode,
-        )
+        try:
+            with self._state_lock:
+                if self._shutting_down or self.recorder.is_recording:
+                    return False
+                if confirmed_revision != (self._state_revision if self._is_dirty else None):
+                    return False
+                self.recorder.ignored_keys = self._ignored_keys_from_hotkeys()
+                self.recorder.start(
+                    record_mouse_move=bool(self.macro_settings.get("record_mouse_move", True)),
+                    relative_mouse_mode=bool(self.macro_settings.get("relative_mouse_mode", False)),
+                )
+                self._state_revision += 1
+        except Exception:
+            logger.error("Failed to start macro recording", extra=LOCAL, exc_info=True)
+            message = tr("svc.recording_start_failed")
+            self._emit_status(message)
+            self._emit_toast(message, "error")
+            return False
         self._emit_status(tr("svc.recording_started"))
         self._emit_state_changed()
         return True
 
     def stop_recording(self) -> list[dict[str, Any]]:
-        if not self.recorder.is_recording:
-            with self._state_lock:
-                return list(self.steps)
-        recorded = self.recorder.stop()
         with self._state_lock:
-            self.steps = recorded
-            self._is_dirty = bool(recorded)
+            if not self.recorder.is_recording:
+                return list(self.steps)
+            recorded = self.recorder.stop()
+            if recorded:
+                self.steps = recorded
+                self._is_dirty = True
             self._state_revision += 1
             steps_snapshot = list(self.steps)
         if self.callbacks.on_recording_finished is not None:
             self.callbacks.on_recording_finished(list(steps_snapshot))
-        self._emit_status(tr("svc.recording_finished", count=len(steps_snapshot)))
+        self._emit_status(tr("svc.recording_finished", count=len(recorded)))
         self._emit_state_changed()
         return steps_snapshot
 
     def start_playback(self) -> bool:
-        if self.recorder.is_recording:
-            self.stop_recording()
-        if self.player.is_playing:
-            return False
         with self._state_lock:
-            steps_snapshot = [dict(s) for s in self.steps]
-            ms = dict(self.macro_settings)
-        if not steps_snapshot:
-            self._emit_status(tr("svc.no_steps"))
-            self._emit_toast(tr("svc.no_steps_toast"), "warning")
-            return False
-
-        started = self.player.start(
-            steps=steps_snapshot,
-            loops=int(ms.get("loops", 1)),
-            infinite=bool(ms.get("infinite", False)),
-            speed=float(ms.get("speed", 1.0)),
-            randomize_timing=bool(ms.get("randomize_timing", True)),
-            require_roblox=self._is_afk_only_roblox,
-            smooth_mouse=bool(ms.get("smooth_mouse", False)),
-        )
+            if self._shutting_down or self.player.is_playing:
+                return False
+            if self.recorder.is_recording:
+                self.stop_recording()
+            if not self.steps:
+                self._emit_status(tr("svc.no_steps"))
+                self._emit_toast(tr("svc.no_steps_toast"), "warning")
+                return False
+            ms = self.macro_settings
+            started = self.player.start(
+                steps=self.steps,
+                loops=int(ms.get("loops", 1)),
+                infinite=bool(ms.get("infinite", False)),
+                speed=float(ms.get("speed", 1.0)),
+                randomize_timing=bool(ms.get("randomize_timing", True)),
+                require_roblox=self._is_afk_only_roblox,
+                smooth_mouse=bool(ms.get("smooth_mouse", False)),
+            )
+            if started:
+                self._allow_future_watchdog_resume()
         if started:
             self._emit_status(tr("svc.playback_started"))
             self._emit_state_changed()
         return started
 
     def stop_playback(self) -> None:
-        if self.player.is_playing:
-            self.player.stop(wait=True, timeout=0.6)
+        self.player.request_stop()
 
     def _is_afk_only_roblox(self) -> bool:
         with self._state_lock:
@@ -1121,52 +1174,54 @@ class MacroSuiteService:
         return updated
 
     def toggle_anti_afk(self) -> bool:
-        if self.anti_afk.is_running:
-            self.anti_afk.stop(wait=True, timeout=0.6)
-            self._emit_state_changed()
-            return False
-
         with self._state_lock:
-            afk_cfg = dict(self.afk_config)
-        min_sec = float(afk_cfg.get("min_interval", 45.0))
-        max_sec = float(afk_cfg.get("max_interval", 150.0))
-        if min_sec <= 0 or max_sec < min_sec:
-            self._emit_toast(tr("svc.invalid_interval"), "error")
-            return False
+            if self._shutting_down:
+                return False
+            if self.anti_afk.is_running:
+                self.anti_afk.request_stop()
+                return False
+            afk_cfg = self.afk_config
+            min_sec = float(afk_cfg.get("min_interval", 45.0))
+            max_sec = float(afk_cfg.get("max_interval", 150.0))
+            if min_sec <= 0 or max_sec < min_sec:
+                self._emit_toast(tr("svc.invalid_interval"), "error")
+                return False
 
-        mode = str(afk_cfg.get("mode", AFK_MODE_RANDOM))
-        keys = list(afk_cfg.get("allowed_keys") or [])
-        if mode == AFK_MODE_RANDOM and not keys:
-            self._emit_toast(tr("svc.select_afk_key"), "warning")
-            return False
+            mode = str(afk_cfg.get("mode", AFK_MODE_RANDOM))
+            keys = list(afk_cfg.get("allowed_keys") or [])
+            if mode == AFK_MODE_RANDOM and not keys:
+                self._emit_toast(tr("svc.select_afk_key"), "warning")
+                return False
 
-        started = self.anti_afk.start(
-            min_interval=min_sec,
-            max_interval=max_sec,
-            allowed_keys=keys,
-            mode=mode,
-            require_roblox=self._is_afk_only_roblox,
-            auto_focus=self._is_afk_auto_focus,
-        )
+            started = self.anti_afk.start(
+                min_interval=min_sec,
+                max_interval=max_sec,
+                allowed_keys=keys,
+                mode=mode,
+                require_roblox=self._is_afk_only_roblox,
+                auto_focus=self._is_afk_auto_focus,
+            )
+            if started:
+                self._allow_future_watchdog_resume()
         if started:
             self._emit_state_changed()
         return started
 
-    def stop_all(self) -> None:
-        was_running = self.is_any_active
+    def stop_all(self, *, cancelled_epoch: int | None = None) -> None:
         with self._state_lock:
-            self._wd_resume_macro = False
-            self._wd_resume_afk = False
-            self._wd_resume_autoclicker = False
-            self._wd_cancelled_by_user = True
-        if self.recorder.is_recording:
-            self.stop_recording()
-        if self.player.is_playing:
-            self.player.stop(wait=True, timeout=0.6)
-        if self.anti_afk.is_running:
-            self.anti_afk.stop(wait=True, timeout=0.6)
-        if self.autoclicker.is_running:
-            self.autoclicker.stop(wait=True, timeout=0.6)
+            if cancelled_epoch is None:
+                self.cancel_task_starts()
+            elif not self.accepts_task_epoch(cancelled_epoch):
+                return
+            else:
+                self._wd_cancelled_by_user = True
+                self._clear_watchdog_resume()
+            was_running = self.is_any_active
+            self.player.request_stop()
+            self.anti_afk.request_stop()
+            self.autoclicker.request_stop()
+            if self.recorder.is_recording:
+                self.stop_recording()
         if was_running:
             self._emit_status(tr("svc.stopped"))
             self._emit_state_changed()
@@ -1188,31 +1243,35 @@ class MacroSuiteService:
         return result
 
     def start_autoclicker(self) -> bool:
-        if self.autoclicker.is_running:
-            return False
         with self._state_lock:
-            cfg = dict(self.autoclicker_config)
-        started = self.autoclicker.start(
-            target=str(cfg.get("target", "left")),
-            action_mode=str(cfg.get("action_mode", "spam")),
-            min_ms=int(cfg.get("min_ms", 45)),
-            max_ms=int(cfg.get("max_ms", 85)),
-            require_roblox=self._is_autoclicker_only_roblox,
-        )
+            if self._shutting_down or self.autoclicker.is_running:
+                return False
+            cfg = self.autoclicker_config
+            started = self.autoclicker.start(
+                target=str(cfg.get("target", "left")),
+                action_mode=str(cfg.get("action_mode", "spam")),
+                min_ms=int(cfg.get("min_ms", 45)),
+                max_ms=int(cfg.get("max_ms", 85)),
+                require_roblox=self._is_autoclicker_only_roblox,
+            )
+            if started:
+                self._allow_future_watchdog_resume()
         if started:
             self._emit_state_changed()
         return started
 
     def stop_autoclicker(self) -> None:
-        if self.autoclicker.is_running:
-            self.autoclicker.stop(wait=True, timeout=0.6)
-            self._emit_state_changed()
+        with self._state_lock:
+            self._autoclicker_stop_epoch += 1
+            self._wd_resume_autoclicker = False
+            self.autoclicker.request_stop()
 
     def toggle_autoclicker(self) -> bool:
-        if self.autoclicker.is_running:
-            self.stop_autoclicker()
-            return False
-        return self.start_autoclicker()
+        with self._state_lock:
+            if self.autoclicker.is_running:
+                self.stop_autoclicker()
+                return False
+            return self.start_autoclicker()
 
     def update_reconnect_config(self, partial: dict[str, Any]) -> dict[str, Any]:
         with self._state_lock:
@@ -1220,78 +1279,95 @@ class MacroSuiteService:
             merged.update(partial)
             sanitized = self.config_manager.sanitize_reconnect(merged)
             self.reconnect_config = sanitized
-            self.config_manager.save_reconnect(sanitized)
             if not sanitized.get("enabled"):
-                self._wd_resume_macro = False
-                self._wd_resume_afk = False
-                self._wd_resume_autoclicker = False
+                self._watchdog_epoch += 1
+                self._clear_watchdog_resume()
+                self.watchdog.cancel_recovery()
+            self.config_manager.save_reconnect(sanitized)
             result = dict(self.reconnect_config)
         self._emit_state_changed()
         return result
 
     def start_watchdog(self) -> None:
-        self.watchdog.start()
+        with self._state_lock:
+            if not self._shutting_down:
+                self.watchdog.start()
 
     def stop_watchdog(self) -> None:
-        self.watchdog.stop()
+        with self._state_lock:
+            self._watchdog_epoch += 1
+            self._clear_watchdog_resume()
+            self.watchdog.stop()
+
+    def _watchdog_can_resume(self, epoch: tuple[int, int] | None) -> bool:
+        return (
+            not self._shutting_down
+            and not self._wd_cancelled_by_user
+            and bool(self.reconnect_config.get("enabled"))
+            and epoch == (self._task_epoch, self._watchdog_epoch)
+        )
 
     def _handle_watchdog_before_relaunch(self) -> None:
         with self._state_lock:
-            if self._shutting_down:
+            if self._shutting_down or not self.reconnect_config.get("enabled") or self.watchdog.recovery_cancelled:
                 return
-            self._wd_cancelled_by_user = False
-            self._wd_resume_macro = self._wd_resume_macro or self.player.is_playing
-            self._wd_resume_afk = self._wd_resume_afk or self.anti_afk.is_running
-            self._wd_resume_autoclicker = self._wd_resume_autoclicker or self.autoclicker.is_running
-        if self.player.is_playing:
-            self.player.stop(wait=True, timeout=1.0)
-        if self.anti_afk.is_running:
-            self.anti_afk.stop(wait=True, timeout=1.0)
-        if self.autoclicker.is_running:
-            self.autoclicker.stop(wait=True, timeout=1.0)
+            self._wd_attempt_epoch = (self._task_epoch, self._watchdog_epoch)
+            macro = self.player.is_playing
+            afk = self.anti_afk.is_running
+            autoclicker = self.autoclicker.is_running
+            if not self._wd_cancelled_by_user:
+                self._wd_resume_macro |= macro and not self.player.stop_requested
+                self._wd_resume_afk |= afk and not self.anti_afk.stop_requested
+                self._wd_resume_autoclicker |= autoclicker and not self.autoclicker.stop_requested
+            threads = (
+                self.player.request_stop() if macro else None,
+                self.anti_afk.request_stop() if afk else None,
+                self.autoclicker.request_stop() if autoclicker else None,
+            )
+
+        # Only the Watchdog worker waits for the paused workers, using their
+        # original handles so an explicit restart cannot be stopped here.
+        deadline = time.monotonic() + 1.0
+        for thread in threads:
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
     def _handle_watchdog_reconnected(self) -> None:
         with self._state_lock:
-            if self._shutting_down or self._wd_cancelled_by_user:
-                self._wd_resume_macro = False
-                self._wd_resume_afk = False
-                self._wd_resume_autoclicker = False
+            epoch = self._wd_attempt_epoch
+            if self.watchdog.recovery_cancelled or not self._watchdog_can_resume(epoch):
                 return
             self._last_roblox_action_ts = time.monotonic()
-            cfg = dict(self.reconnect_config)
-            cur_profile = self.current_profile_name
             resume_macro = self._wd_resume_macro
             resume_afk = self._wd_resume_afk
             resume_autoclicker = self._wd_resume_autoclicker
-            self._wd_resume_macro = False
-            self._wd_resume_afk = False
-            self._wd_resume_autoclicker = False
+            click_epoch = self._autoclicker_stop_epoch
+            self._clear_watchdog_resume()
 
         def _apply_resume() -> None:
             with self._state_lock:
-                if self._shutting_down or self._wd_cancelled_by_user:
+                if not self._watchdog_can_resume(epoch):
                     return
-            if (resume_afk or cfg.get("auto_start_afk")) and not self.anti_afk.is_running:
-                self.toggle_anti_afk()
-            if resume_autoclicker and not self.autoclicker.is_running:
-                self.start_autoclicker()
-            if resume_macro or cfg.get("auto_start_macro"):
-                prof = cfg.get("macro_profile")
-                if (
-                    cfg.get("auto_start_macro")
-                    and prof
-                    and prof != cur_profile
-                    and self.profile_manager.profile_exists(str(prof))
-                ):
-                    try:
-                        self.load_profile(str(prof))
-                    except Exception as exc:
-                        logger.warning("Watchdog failed to load profile %s: %s", prof, exc)
-                with self._state_lock:
-                    has_steps = bool(self.steps)
-                    shutting_down = self._shutting_down
-                if has_steps and not self.player.is_playing and not shutting_down:
-                    self.start_playback()
+                cfg = self.reconnect_config
+                if (resume_afk or cfg.get("auto_start_afk")) and not self.anti_afk.is_running:
+                    self.toggle_anti_afk()
+                if resume_autoclicker and click_epoch == self._autoclicker_stop_epoch:
+                    self.start_autoclicker()
+                if (resume_macro or cfg.get("auto_start_macro")) and not self.player.is_playing:
+                    prof = cfg.get("macro_profile")
+                    if (
+                        cfg.get("auto_start_macro")
+                        and prof
+                        and prof != self.current_profile_name
+                        and self.profile_manager.profile_exists(str(prof))
+                    ):
+                        try:
+                            self.load_profile(str(prof))
+                        except Exception:
+                            logger.warning("Watchdog could not activate the configured macro profile", extra=LOCAL)
+                            return
+                    if self.steps:
+                        self.start_playback()
 
         dispatcher = self.callbacks.dispatch_to_main
         if dispatcher is not None:

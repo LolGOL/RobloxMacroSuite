@@ -1,0 +1,7 @@
+{
+  "anti_afk": {"min_interval": 30, "max_interval": 70, "allowed_keys": ["w", "space"], "mode": "ping_pong"},
+  "hotkeys": {"record": "ctrl+f6", "play": "f7"},
+  "app": {"always_on_top": true, "language": "en", "last_profile": "synthetic-v1"},
+  "reconnect": {"enabled": false, "place_id": "123", "load_delay_sec": 18},
+  "autoclicker": {"target": "right", "min_ms": 60, "max_ms": 80, "only_roblox": true}
+}

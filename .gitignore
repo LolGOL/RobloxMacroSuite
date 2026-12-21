@@ -21,3 +21,10 @@ dist/
 # Local user data & runtime configs
 profiles/
 config.json
+
+# Internal engineering records
+/docs/internal/
+/docs/inventory-local.txt
+/docs/inventory-v1.4.4.txt
+/docs/release.ru.md
+/docs/third-party-audit.ru.md

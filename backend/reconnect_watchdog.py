@@ -12,6 +12,8 @@ import time
 from typing import Callable
 
 from core import pixel_trigger, roblox_detector, win_input
+from core.diagnostics import LOCAL
+from core.input_ownership import InputOwnership
 from core.i18n import tr
 from core.roblox_detector import RobloxState
 from core.roblox_uri import is_roblox_share_url, parse_roblox_launch_uri
@@ -221,6 +223,7 @@ class ReconnectWatchdog:
         max_relaunch_attempts: int = 5,
         window_wait_timeout_sec: float = 45.0,
         poll_interval_sec: float = 2.0,
+        inputs: InputOwnership | None = None,
     ) -> None:
         self._get_config = get_config
         self._get_inactivity_elapsed = get_inactivity_elapsed
@@ -237,6 +240,9 @@ class ReconnectWatchdog:
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._recovery_event = threading.Event()
+        self._active_recovery: threading.Event | None = None
+        self._inputs = inputs or InputOwnership()
         self._thread: threading.Thread | None = None
         self._reconnecting = False
         self._log_watcher = RobloxLogWatcher()
@@ -298,6 +304,7 @@ class ReconnectWatchdog:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
+            self._recovery_event = threading.Event()
             self._log_watcher.reset()
             self._thread = threading.Thread(
                 target=self._run,
@@ -306,13 +313,33 @@ class ReconnectWatchdog:
             )
             self._thread.start()
 
+    def cancel_recovery(self) -> None:
+        """Cancel the current recovery without stopping the monitor."""
+        with self._lock:
+            self._recovery_event.set()
+            self._recovery_event = threading.Event()
+
+    @property
+    def recovery_cancelled(self) -> bool:
+        with self._lock:
+            return self._stop_event.is_set() or (
+                self._active_recovery is not None and self._active_recovery.is_set()
+            )
+
+    def _release_all_inputs(self) -> None:
+        # The soft click is the Watchdog's only held input. Use the stable
+        # lifetime event as owner, and its recovery event to cancel waits.
+        self._inputs.release_all(self._stop_event)
+
     def stop(self, wait: bool = False, timeout: float = 1.5) -> None:
-        self._stop_event.set()
-        if wait:
-            with self._lock:
-                thread = self._thread
-            if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
-                thread.join(timeout=timeout)
+        with self._lock:
+            self._stop_event.set()
+            self._recovery_event.set()
+            if self._active_recovery is not None:
+                self._active_recovery.set()
+            thread = self._thread
+        if wait and thread is not None and threading.current_thread() is not thread:
+            thread.join(timeout=timeout)
 
     def _emit_status(self, message: str) -> None:
         if self.on_status is not None:
@@ -322,8 +349,9 @@ class ReconnectWatchdog:
         if self.on_toast is not None:
             self.on_toast(message, level)
 
-    def _try_soft_reconnect_click(self) -> bool:
+    def _try_soft_reconnect_click(self, cancel: threading.Event | None = None) -> bool:
         """Attempt to click the 'Reconnect' button on Roblox's disconnect modal."""
+        cancel = cancel if cancel is not None else self._stop_event
         rect = roblox_detector.get_roblox_window_rect()
         if rect is None:
             return False
@@ -337,27 +365,31 @@ class ReconnectWatchdog:
         btn_y = top + height // 2 + 55
 
         def _do_click() -> bool:
-            if self._stop_event.is_set():
+            if cancel.is_set():
                 return False
             if not win_input.move_mouse(btn_x, btn_y):
                 return False
-            if self._stop_event.wait(0.06):
+            if cancel.wait(0.06):
                 return False
-            if not win_input.mouse_down("left", btn_x, btn_y):
+            if not self._inputs.mouse_down(self._stop_event, "left", btn_x, btn_y, cancel=cancel):
                 return False
             interrupted = False
             try:
-                interrupted = self._stop_event.wait(0.04)
+                interrupted = cancel.wait(0.04)
             finally:
-                up_ok = win_input.mouse_up("left", btn_x, btn_y)
+                up_ok = self._inputs.mouse_up(self._stop_event, "left", btn_x, btn_y)
+                if not up_ok:
+                    self._release_all_inputs()
             return (not interrupted) and up_ok
 
-        if not win_input.focus_roblox_and_run(_do_click, stop_event=self._stop_event):
+        if not win_input.focus_roblox_and_run(
+            _do_click, stop_event=cancel, tap_alt=lambda: self._inputs.tap_alt(cancel),
+        ):
             return False
 
         # Wait briefly and check if the disconnect modal cleared
         for _ in range(8):
-            if self._stop_event.wait(0.8):
+            if cancel.wait(0.8):
                 return False
             if roblox_detector.get_roblox_state() == RobloxState.NOT_RUNNING:
                 return False
@@ -371,6 +403,8 @@ class ReconnectWatchdog:
         try:
             while not self._stop_event.is_set():
                 try:
+                    with self._lock:
+                        recovery_event = self._recovery_event
                     cfg = self._get_config()
                     enabled = bool(cfg.get("enabled", False))
                     auto_relaunch = bool(cfg.get("auto_relaunch_enabled", False))
@@ -435,6 +469,7 @@ class ReconnectWatchdog:
                                     allow_soft=False,
                                     is_crash=is_crash,
                                     launch_uri=launch_uri,
+                                    cancel=recovery_event,
                                 )
                             elif allow_soft and soft_reconnect:
                                 now = time.monotonic()
@@ -447,6 +482,7 @@ class ReconnectWatchdog:
                                         allow_soft=True,
                                         is_crash=False,
                                         launch_uri=None,
+                                        cancel=recovery_event,
                                     )
                         else:
                             if auto_relaunch and vip_url and launch_uri is None:
@@ -457,8 +493,8 @@ class ReconnectWatchdog:
                                 self._set_summary_key("wd.monitoring_last", stamp=self._last_reconnect_at)
                             else:
                                 self._set_summary_key("wd.monitoring")
-                except Exception as exc:
-                    logger.warning("Watchdog loop error: %s", exc)
+                except Exception:
+                    logger.warning("Watchdog monitoring failed", extra=LOCAL)
                 self._stop_event.wait(self._poll_interval_sec)
         finally:
             pixel_trigger.close_thread_sct()
@@ -473,8 +509,13 @@ class ReconnectWatchdog:
         allow_soft: bool = False,
         is_crash: bool = False,
         launch_uri: str | None = None,
+        cancel: threading.Event | None = None,
     ) -> None:
         with self._lock:
+            cancel = cancel if cancel is not None else self._recovery_event
+            if self._stop_event.is_set() or cancel.is_set():
+                return
+            self._active_recovery = cancel
             self._reconnecting = True
         try:
             auto_relaunch = bool(cfg.get("auto_relaunch_enabled", False))
@@ -492,8 +533,13 @@ class ReconnectWatchdog:
                 self._emit_toast(tr("wd.toast_reconnecting", reason=reason), "warning")
                 if self.on_before_relaunch is not None:
                     self.on_before_relaunch()
+                if cancel.is_set():
+                    return
                 self._emit_status(tr("wd.status_soft"))
-                if self._try_soft_reconnect_click():
+                recovered = self._try_soft_reconnect_click(cancel)
+                if cancel.is_set():
+                    return
+                if recovered:
                     self._log_watcher.reset()
                     stamp = datetime.now().strftime("%H:%M:%S")
                     with self._lock:
@@ -504,6 +550,7 @@ class ReconnectWatchdog:
                     self._emit_status(tr("wd.status_soft_done"))
                     self._emit_toast(tr("wd.toast_soft_done"), "success")
                     return
+                logger.warning("Watchdog soft recovery failed", extra=LOCAL)
                 self._set_summary_key("wd.soft_fail_no_id")
                 self._emit_status(tr("wd.status_soft_fail"))
                 self._emit_toast(tr("wd.toast_need_id"), "warning")
@@ -539,10 +586,12 @@ class ReconnectWatchdog:
             if self.on_before_relaunch is not None:
                 self.on_before_relaunch()
 
+            if cancel.is_set():
+                return
             if is_crash:
                 if self._crash_relaunch_delay_sec > 0:
                     self._emit_status(tr("wd.status_crash_wait", secs=int(round(self._crash_relaunch_delay_sec))))
-                    if self._stop_event.wait(self._crash_relaunch_delay_sec):
+                    if cancel.wait(self._crash_relaunch_delay_sec):
                         return
                 if (
                     roblox_detector.get_roblox_state() != RobloxState.NOT_RUNNING
@@ -555,13 +604,15 @@ class ReconnectWatchdog:
                     return
             else:
                 roblox_detector.terminate_roblox_processes()
-                if self._stop_event.wait(1.5):
+                if cancel.wait(1.5):
                     return
 
             # Prime log watcher before launch so old disconnect lines are ignored
             self._log_watcher.reset()
             self._log_watcher.poll_disconnect_reason()
 
+            if cancel.is_set():
+                return
             with self._lock:
                 self._last_launch_ts = time.monotonic()
                 self._consecutive_attempts += 1
@@ -575,17 +626,20 @@ class ReconnectWatchdog:
             # Wait for active Roblox client window via get_roblox_client_rect()
             deadline = time.monotonic() + self._window_wait_timeout_sec
             window_found = False
-            while not self._stop_event.is_set() and time.monotonic() < deadline:
+            while not cancel.is_set() and time.monotonic() < deadline:
                 if (
                     roblox_detector.get_roblox_state() != RobloxState.NOT_RUNNING
                     and roblox_detector.get_roblox_client_rect() is not None
                 ):
                     window_found = True
                     break
-                if self._stop_event.wait(min(1.0, self._poll_interval_sec)):
+                if cancel.wait(min(1.0, self._poll_interval_sec)):
                     return
 
+            if cancel.is_set():
+                return
             if not window_found:
+                logger.warning("Watchdog did not find a client window after relaunch", extra=LOCAL)
                 if attempt >= self._max_relaunch_attempts:
                     with self._lock:
                         self._limit_reached = True
@@ -600,14 +654,14 @@ class ReconnectWatchdog:
 
             # Wait for world load delay
             remaining = load_delay
-            while remaining > 0 and not self._stop_event.is_set():
+            while remaining > 0 and not cancel.is_set():
                 self._emit_status(tr("wd.status_loading", secs=int(round(remaining))))
                 chunk = min(1.0, remaining)
-                if self._stop_event.wait(chunk):
+                if cancel.wait(chunk):
                     return
                 remaining -= chunk
 
-            if self._stop_event.is_set():
+            if cancel.is_set():
                 return
 
             # Verify client did not crash or immediately disconnect during map loading
@@ -616,6 +670,7 @@ class ReconnectWatchdog:
                 or is_disconnect_banner_visible()
                 or self._log_watcher.poll_disconnect_reason() is not None
             ):
+                logger.warning("Watchdog client check failed after relaunch", extra=LOCAL)
                 if attempt >= self._max_relaunch_attempts:
                     with self._lock:
                         self._limit_reached = True
@@ -628,6 +683,8 @@ class ReconnectWatchdog:
                     self._emit_toast(tr("wd.toast_load_failed"), "warning")
                 return
 
+            if cancel.is_set():
+                return
             self.reset_attempt_limits()
             self._log_watcher.reset()
             stamp = datetime.now().strftime("%H:%M:%S")
@@ -639,10 +696,12 @@ class ReconnectWatchdog:
             self._emit_status(tr("wd.status_done"))
             self._emit_toast(tr("wd.toast_done"), "success")
         except Exception as exc:
-            logger.exception("Watchdog reconnect error: %s", exc)
+            logger.error("Watchdog recovery failed", extra=LOCAL)
             self._set_summary_key("wd.err", err=str(exc))
             self._emit_status(tr("wd.status_err", err=exc))
             self._emit_toast(tr("wd.toast_err", err=exc), "error")
         finally:
+            self._release_all_inputs()
             with self._lock:
+                self._active_recovery = None
                 self._reconnecting = False

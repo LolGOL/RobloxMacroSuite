@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import sys
 
@@ -11,15 +12,11 @@ if not getattr(sys, "frozen", False):
     if str(PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(PROJECT_ROOT))
 
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication
-
+from core.diagnostics import LOCAL, local_diagnostics
 from core.paths import resource_path
 from core.version import APP_VERSION
-from core.win_input import enable_dpi_awareness
-from ui.app import RobloxMacroApp
-from ui.theme import build_qss, make_ui_font
 
+logger = logging.getLogger(__name__)
 _SINGLE_INSTANCE_KEY = "RobloxMacroSuite_SingleInstance_v1"
 
 
@@ -30,11 +27,15 @@ def load_stylesheet() -> str:
     if qss_path.is_file():
         qss = qss_path.read_text(encoding="utf-8")
         return qss.replace("__ARROW_DOWN__", arrow_path)
+    from ui.theme import build_qss
+
     return build_qss(arrow_path)
 
 
 def _notify_existing_instance() -> bool:
     """Return True if another instance is already running and was signaled to show."""
+    from PySide6.QtNetwork import QLocalSocket
+
     socket = QLocalSocket()
     socket.connectToServer(_SINGLE_INSTANCE_KEY)
     if socket.waitForConnected(200):
@@ -45,7 +46,14 @@ def _notify_existing_instance() -> bool:
     return False
 
 
-def main() -> None:
+def _run_application() -> int:
+    from PySide6.QtNetwork import QLocalServer
+    from PySide6.QtWidgets import QApplication
+
+    from core.win_input import enable_dpi_awareness
+    from ui.app import RobloxMacroApp
+    from ui.theme import make_ui_font
+
     enable_dpi_awareness()
     app = QApplication(sys.argv)
     app.setApplicationName("Roblox Macro & Anti-AFK Suite")
@@ -54,11 +62,12 @@ def main() -> None:
     app.setFont(make_ui_font(9))
 
     if _notify_existing_instance():
-        sys.exit(0)
+        return 0
 
     QLocalServer.removeServer(_SINGLE_INSTANCE_KEY)
     ipc_server = QLocalServer(app)
-    ipc_server.listen(_SINGLE_INSTANCE_KEY)
+    if not ipc_server.listen(_SINGLE_INSTANCE_KEY):
+        logger.warning("Could not listen for local instance notifications", extra=LOCAL)
 
     qss = load_stylesheet()
     if qss:
@@ -76,7 +85,17 @@ def main() -> None:
 
     ipc_server.newConnection.connect(_on_new_connection)
     window.start_visibility()
-    sys.exit(app.exec())
+    return app.exec()
+
+
+def main() -> None:
+    with local_diagnostics():
+        try:
+            return_code = _run_application()
+        except Exception:
+            logger.error("Application startup or event loop failed", extra=LOCAL, exc_info=True)
+            raise
+    sys.exit(return_code)
 
 
 if __name__ == "__main__":

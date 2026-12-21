@@ -12,8 +12,11 @@ import tempfile
 from typing import Any
 
 from core import vision
+from core.diagnostics import LOCAL
+from core.i18n import tr
 from core.paths import get_app_dir
 from core.roblox_detector import get_step_coord_mode
+from core.step_types import SUPPORTED_STEP_TYPES
 
 logger = logging.getLogger(__name__)
 _INVALID_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -23,7 +26,7 @@ def _safe_float(val: Any, default: float) -> float:
     try:
         num = float(val)
         return num if math.isfinite(num) else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -53,7 +56,7 @@ def _safe_opt_float(val: Any) -> float | None:
     try:
         num = float(val)
         return num if math.isfinite(num) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -98,8 +101,9 @@ class ProfileManager:
         """Normalize optional step fields while preserving backward compatibility for legacy steps."""
         clean = dict(step)
         stype = str(clean.get("type") or "").strip()
-        if stype:
-            clean["type"] = stype
+        if stype not in SUPPORTED_STEP_TYPES:
+            return clean
+        clean["type"] = stype
 
         if "delay" in clean:
             clean["delay"] = max(0.0, _safe_float(clean["delay"], 0.0))
@@ -147,15 +151,15 @@ class ProfileManager:
         if "template_b64" in clean:
             raw_b64 = clean["template_b64"]
             if not isinstance(raw_b64, str):
-                logger.warning("Step '%s' has non-string template_b64; clearing", stype)
+                logger.warning("Invalid image template field; clearing in memory", extra=LOCAL)
                 clean["template_b64"] = ""
             else:
                 trimmed = raw_b64.strip()
                 if trimmed:
                     try:
                         vision.validate_template_b64(trimmed)
-                    except ValueError as exc:
-                        logger.warning("Step '%s' has invalid/oversized template_b64 (%s); clearing", stype, exc)
+                    except ValueError:
+                        logger.warning("Invalid or oversized image template; clearing in memory", extra=LOCAL)
                         clean["template_b64"] = ""
                         if "template_size" in clean:
                             clean["template_size"] = [0, 0]
@@ -176,22 +180,28 @@ class ProfileManager:
             return []
         result: list[dict[str, Any]] = []
         for item in steps:
-            if not isinstance(item, dict) or not item.get("type"):
+            if not isinstance(item, dict) or "type" not in item:
                 continue
             result.append(cls.sanitize_step(item))
         return result
 
     @staticmethod
-    def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=f"{path.stem}_", suffix=".tmp", dir=str(path.parent))
-        tmp_path = Path(tmp_name)
+    def write_profile_json(path: Path, payload: dict[str, Any]) -> None:
+        tmp_path = None
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp_name = tempfile.mkstemp(prefix=f"{path.stem}_", suffix=".tmp", dir=str(path.parent))
+            tmp_path = Path(tmp_name)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(payload, indent=2, ensure_ascii=False))
             os.replace(tmp_path, path)
         except Exception:
-            tmp_path.unlink(missing_ok=True)
+            logger.warning("Could not write macro profile", extra=LOCAL)
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise
 
     @staticmethod
@@ -208,38 +218,59 @@ class ProfileManager:
         name: str,
         steps: list[dict[str, Any]],
         settings: dict[str, Any] | None = None,
+        *,
+        metadata: dict[str, Any] | None = None,
     ) -> Path:
         safe = self.sanitize_name(name)
         path = self._profile_path(safe)
+        existing = self.read_profile(path) if path.exists() else {}
         payload = {
+            **existing,
+            **(metadata or {}),
             "name": safe,
             "version": 1,
             "settings": self._sanitize_settings(settings),
             "steps": self._sanitize_steps(list(steps)),
         }
-        self._atomic_write_json(path, payload)
+        self.write_profile_json(path, payload)
         return path
 
     def load_profile(self, name: str) -> dict[str, Any]:
-        path = self._profile_path(name)
-        if not path.is_file():
-            raise FileNotFoundError(f"Профиль '{name}' не найден.")
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        return self.read_profile(self._profile_path(name))
+
+    @classmethod
+    def read_profile(cls, path: Path) -> dict[str, Any]:
+        """Read a stored or imported profile without modifying the source."""
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            logger.warning("Could not read macro profile JSON", extra=LOCAL)
+            raise
         if isinstance(raw, list):
             return {
-                "name": self.sanitize_name(name),
+                "name": path.stem,
                 "version": 1,
                 "settings": {},
-                "steps": self._sanitize_steps(raw),
+                "steps": cls._sanitize_steps(raw),
             }
         if not isinstance(raw, dict):
-            raise ValueError("Некорректный формат файла профиля.")
-        version = _safe_int(raw.get("version", 1), 1)
+            logger.warning("Invalid macro profile root", extra=LOCAL)
+            raise ValueError(tr("svc.invalid_profile_fmt"))
+        version = raw.get("version", 1)
+        if isinstance(version, str):
+            version = version.strip()
+        if isinstance(version, bool) or version not in (1, "1"):
+            logger.warning("Unsupported macro profile version", extra=LOCAL)
+            raise ValueError(tr("svc.unsupported_profile_version"))
+        if not isinstance(raw.get("steps"), list):
+            logger.warning("Invalid macro profile steps", extra=LOCAL)
+            raise ValueError(tr("svc.missing_steps"))
         return {
-            "name": str(raw.get("name") or self.sanitize_name(name)),
-            "version": version,
-            "settings": self._sanitize_settings(raw.get("settings")),
-            "steps": self._sanitize_steps(raw.get("steps")),
+            **raw,
+            "name": str(raw.get("name") or path.stem),
+            "version": 1,
+            "settings": cls._sanitize_settings(raw.get("settings")),
+            "steps": cls._sanitize_steps(raw["steps"]),
         }
 
     def rename_profile(self, old_name: str, new_name: str) -> Path:
@@ -252,7 +283,7 @@ class ProfileManager:
             raise FileExistsError(f"Профиль '{safe_new}' уже существует.")
         data = self.load_profile(old_name)
         data["name"] = safe_new
-        self._atomic_write_json(new_path, data)
+        self.write_profile_json(new_path, data)
         if old_path != new_path and old_path.exists():
             old_path.unlink()
         return new_path

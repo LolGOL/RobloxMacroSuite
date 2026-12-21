@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-import queue
 import threading
-from typing import Any, Callable
+from typing import Callable
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 
 from backend.service import BackendCallbacks, MacroSuiteService
+from core.diagnostics import LOCAL
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +34,7 @@ class StatusMonitorThread(QThread):
         self._stop_event.set()
 
     def run(self) -> None:
+        poll_failed = False
         while not self._stop_event.is_set():
             try:
                 state = self._service.get_roblox_state()
@@ -50,8 +51,11 @@ class StatusMonitorThread(QThread):
                     self._last_watchdog_status = wd_status
                     self.watchdogStatusChanged.emit(wd_status)
                 self.inactivityUpdated.emit(self._service.get_inactivity_elapsed())
-            except Exception as exc:
-                logger.debug("StatusMonitorThread poll error: %s", exc)
+                poll_failed = False
+            except Exception:
+                if not poll_failed:
+                    logger.warning("Could not poll background application status", extra=LOCAL)
+                poll_failed = True
             self._stop_event.wait(0.25)
 
 
@@ -62,6 +66,7 @@ class BackendController(QObject):
     toastRequested = Signal(str, str)
     stateChanged = Signal()
     recordedStepsBatch = Signal(list)
+    recordingConfirmationRequested = Signal(int)
     recordingFinished = Signal(list)
     playbackStep = Signal(int, int)
     playbackFinished = Signal()
@@ -77,15 +82,14 @@ class BackendController(QObject):
 
     def __init__(self, service: MacroSuiteService | None = None, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._recorded_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._recorded_count = 0
 
         callbacks = BackendCallbacks(
             on_status=self.statusChanged.emit,
             on_toast=self.toastRequested.emit,
             on_state_changed=self.stateChanged.emit,
-            on_recorded_step=self._enqueue_recorded_step,
             on_recording_finished=self.recordingFinished.emit,
-            on_playback_step=self.playbackStep.emit,
+            on_playback_step=self._queue_playback_step,
             on_playback_finished=self.playbackFinished.emit,
             on_anti_afk_action=self.antiAfkAction.emit,
             on_anti_afk_finished=self.antiAfkFinished.emit,
@@ -108,7 +112,7 @@ class BackendController(QObject):
         self._monitor.inactivityUpdated.connect(self.inactivityUpdated)
         self._monitor.watchdogStatusChanged.connect(self.watchdogStatusChanged)
 
-        self.hotkeyTriggered.connect(self._on_hotkey_action, Qt.ConnectionType.QueuedConnection)
+        self.hotkeyTriggered.connect(self._queue_hotkey_action, Qt.ConnectionType.DirectConnection)
         self.recordingFinished.connect(self._on_recording_finished_cleanup, Qt.ConnectionType.QueuedConnection)
         self._mainThreadCallRequested.connect(
             self._execute_on_main_thread,
@@ -139,40 +143,52 @@ class BackendController(QObject):
         if callable(fn):
             fn()
 
-    def _enqueue_recorded_step(self, step: dict[str, Any], _idx: int) -> None:
-        self._recorded_queue.put(step)
+    def _queue_playback_step(self, step: int, cycle: int) -> None:
+        # Playback callbacks are emitted by the worker that owns this run.
+        worker = threading.current_thread()
+
+        def apply() -> None:
+            if self.service.player.is_current_run(worker):
+                self.playbackStep.emit(step, cycle)
+
+        self._dispatch_to_main_thread(apply)
 
     def _emit_inactivity_now(self) -> None:
         self.inactivityUpdated.emit(self.service.get_inactivity_elapsed())
 
     @Slot()
     def _drain_recorded_queue(self) -> None:
-        batch: list[dict[str, Any]] = []
-        while True:
-            try:
-                batch.append(self._recorded_queue.get_nowait())
-            except queue.Empty:
-                break
-        if batch:
-            self.recordedStepsBatch.emit(batch)
+        if self.service.is_recording:
+            batch = self.service.recorder.get_steps_snapshot(self._recorded_count)
+            if batch:
+                self._recorded_count += len(batch)
+                self.recordedStepsBatch.emit(batch)
 
     @Slot(list)
-    def _on_recording_finished_cleanup(self, _steps: list[dict[str, Any]]) -> None:
-        self._drain_timer.stop()
-        while not self._recorded_queue.empty():
-            try:
-                self._recorded_queue.get_nowait()
-            except queue.Empty:
-                break
+    def _on_recording_finished_cleanup(self, _steps: list[dict]) -> None:
+        if not self.service.is_recording:
+            self._drain_timer.stop()
 
     @Slot(str)
+    def _queue_hotkey_action(self, action: str) -> None:
+        epoch = self.service.cancel_task_starts() if action == "stop" else self.service.task_epoch
+
+        def apply() -> None:
+            if not self.service.accepts_task_epoch(epoch):
+                return
+            if action == "stop":
+                self._drain_timer.stop()
+                self.service.stop_all(cancelled_epoch=epoch)
+            else:
+                self._on_hotkey_action(action)
+
+        self._mainThreadCallRequested.emit(apply)
+
     def _on_hotkey_action(self, action: str) -> None:
         if action == "record":
             self.toggle_recording()
         elif action == "play":
             self.start_playback()
-        elif action == "stop":
-            self.stop_all()
         elif action == "autoclicker":
             self.toggle_autoclicker()
         elif action == "anti_afk":
@@ -188,18 +204,17 @@ class BackendController(QObject):
         if self.service.is_recording:
             self._drain_timer.stop()
             self.service.stop_recording()
-            while not self._recorded_queue.empty():
-                try:
-                    self._recorded_queue.get_nowait()
-                except queue.Empty:
-                    break
             return
-        while not self._recorded_queue.empty():
-            try:
-                self._recorded_queue.get_nowait()
-            except queue.Empty:
-                break
-        if self.service.toggle_recording():
+        if self.service.is_dirty and not self.service.is_playing:
+            self.recordingConfirmationRequested.emit(self.service.state_revision)
+            return
+        self.start_recording()
+
+    def start_recording(self, confirmed_revision: int | None = None) -> None:
+        if self.service.is_recording:
+            return
+        self._recorded_count = 0
+        if self.service.toggle_recording(confirmed_revision=confirmed_revision):
             self._drain_timer.start()
 
     @Slot()

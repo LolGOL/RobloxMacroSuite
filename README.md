@@ -54,7 +54,7 @@ Save a recording as a reusable profile and adjust individual steps as the layout
 
 ## Download
 
-Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) before running v1.4.5. Update from v1.4.4 manually. Open [GitHub Releases](https://github.com/LolGOL/RobloxMacroSuite/releases), download the v1.4.5 EXE and verify it against `RobloxMacroSuite.exe.sha256` before replacing the old file.
+Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) before running the portable build. See [GitHub Releases](https://github.com/LolGOL/RobloxMacroSuite/releases) for available builds. For a move from v1.4.4 or v1.4.5 to v1.4.6, follow the [manual upgrade steps](docs/releases/v1.4.6.md#upgrade-instructions).
 
 Use the [source setup](#run-from-source) to inspect, develop, or build the application. See [all releases](https://github.com/LolGOL/RobloxMacroSuite/releases) for version history and update notes.
 
@@ -70,14 +70,14 @@ Use the [source setup](#run-from-source) to inspect, develop, or build the appli
 ## Features
 
 - **Recording and playback.** Capture keystrokes, clicks, scrolling, and optional mouse movement. Set the speed, loop count, delay variation, and Bézier cursor smoothing.
-  - The recorder filters configured shortcuts and adds release events for held inputs at the end of a recording. Playback tries to release held keys and buttons on stop or error.
+  - The recorder filters configured shortcuts and adds release events for held inputs at the end of a recording. Cancelled, failed, or empty recordings preserve the previous macro. Playback tries to release held keys and buttons on stop or error.
 - **Visual editor and profiles.** Insert, reorder, and edit steps. Save or share sequences as JSON profiles.
   - Use fixed screen coordinates or positions relative to the Roblox client area that follow the window as it moves or resizes. Relative mouse recording stores movement as offsets.
 - **Screen cues.** Wait for a pixel to match or differ from a target color (`wait_pixel`), wait for an image (`wait_image`), or click or press a key when an image matches (`click_image`).
   - Set the color tolerance, image match threshold, and what happens on timeout. With Roblox-only playback enabled, losing focus pauses both playback and screen-step timeouts.
   - **+ Img** captures a template and saves it in the profile as a base64-encoded PNG. The image search looks in the Roblox client area and falls back to the primary monitor. For image clicks, Turbo mode checks more often and moves the cursor directly to the match.
 - **Utilities.** Anti-AFK provides activity presets and an inactivity countdown. The autoclicker repeats or holds a mouse button or key.
-  - The optional **Watchdog** uses local Roblox logs, the disconnect dialog, and process state to try reconnecting in place or relaunching into a configured private server. It can restart selected tasks after recovery, with macros starting at step one.
+  - The optional **Watchdog** uses local Roblox logs, the disconnect dialog, and process state to try reconnecting in place or relaunching into a configured private server. It can restart selected tasks after recovery, with macros starting at step one. A manual stop cancels pending task restarts.
 - **Desktop controls.** Switch between English and Russian, keep the window on top, use the system tray, or launch at Windows sign-in. The optional **Mini-HUD** shows task status over Roblox.
 
 <details>
@@ -109,7 +109,7 @@ Use the [source setup](#run-from-source) to inspect, develop, or build the appli
 
 | Setup | Requirements |
 | --- | --- |
-| Portable EXE | 64-bit Windows 10 or 11. Install the Roblox desktop client for in-game workflows. |
+| Portable EXE | 64-bit Windows 10 or 11 and Microsoft Visual C++ Redistributable (x64). Install the Roblox desktop client for in-game workflows. |
 | From source | 64-bit Windows 10 or 11, Python, and the dependencies in [requirements.txt](requirements.txt). Python 3.14.6 is the recommended version used in release builds. |
 
 ## Run from source
@@ -142,7 +142,9 @@ If script activation is unavailable, run the last two commands with `.\.venv\Scr
 
 - **Roblox and input.** The desktop integration queries Windows for process and window information and sends simulated keyboard and mouse events through `SendInput`. The Watchdog reads local Roblox logs and can close and relaunch the client when configured. These paths use Windows APIs and Roblox launch URIs. They do not inject code into the client or read or write game memory. Global keyboard and mouse listeners detect shortcuts and collect input events during recording.
 - **Screen capture and local files.** Screen pixels are used for color checks, template matching, the screen snipper, and disconnect detection. Captures used as templates can persist in JSON profiles. The app stores `config.json` and `profiles/*.json` beside the EXE, or in the project root when run from source. If that location is unwritable, it uses `%APPDATA%\RobloxMacroSuite`. Remove private-server links, codes, and sensitive templates before sharing files.
-- **Network and updates.** In **Settings**, select **Check for updates** to query the GitHub Releases API. In the packaged app, **Download & Install** downloads and stages the replacement EXE and restarts the app. The app requires HTTPS for downloads and redirects, validates the EXE size and `MZ` header, and checks SHA-256 against the GitHub asset digest or its companion `.sha256` file. It rejects invalid or mismatched checksums. If both checksum sources are absent, only the size and header checks apply. The reviewed desktop code paths contain no telemetry or screen upload. A Watchdog relaunch delegates the connection to the Roblox client.
+- **Network and updates.** In **Settings**, select **Check for updates** to query the GitHub Releases API. In the packaged app, **Download & Install** downloads and stages the replacement EXE and restarts the app. The app requires HTTPS for downloads and redirects, validates the EXE size and `MZ` header, and checks SHA-256 against the GitHub asset digest or its companion `.sha256` file. It rejects invalid or mismatched checksums. Starting with v1.4.6, the download requires a SHA-256 checksum. The installer verifies the staged EXE again and keeps a recovery copy for rollback. The reviewed desktop code paths contain no telemetry or screen upload. A Watchdog relaunch delegates the connection to the Roblox client.
+
+- **Local diagnostics.** v1.4.6 writes bounded diagnostic logs under `%APPDATA%\RobloxMacroSuite\logs`. These logs use fixed messages and omit recorded input, profile contents and private-server links. The separate update log can contain local paths.
 
 ## Development
 
@@ -152,7 +154,7 @@ After [installing the source dependencies](#run-from-source), run the unit suite
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Run `.\build.bat` to test and build the single-file `dist\v1.4.5\RobloxMacroSuite.exe` with PyInstaller and [RobloxMacroSuite.spec](RobloxMacroSuite.spec). The [Release Build workflow](.github/workflows/release.yml) runs on Windows for version tags and manual dispatch. It tests, builds, and generates a SHA-256 checksum. Version-tag runs prepare a GitHub Release draft with the EXE, checksums, and relinking kit.
+Run `.\build.bat` to test and build the single-file `dist\v1.4.6\RobloxMacroSuite.exe` with PyInstaller and [RobloxMacroSuite.spec](RobloxMacroSuite.spec). The [Release Build workflow](.github/workflows/release.yml) runs on Windows for version tags and manual dispatch. It tests, builds, and generates a SHA-256 checksum. Manual runs upload the candidate and its checksums for testing. Version-tag runs prepare a GitHub Release draft with the EXE, checksums, and relinking kit.
 
 ## FAQ
 

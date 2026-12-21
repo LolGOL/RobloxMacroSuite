@@ -312,7 +312,7 @@ class SmokeTests(unittest.TestCase):
             mock.patch.object(win_input.user32, "GetForegroundWindow", side_effect=[1111, 1111, 2222]),
             mock.patch.object(win_input.user32, "IsIconic", return_value=1),
             mock.patch.object(win_input.user32, "ShowWindow", side_effect=lambda hwnd, cmd: calls.append(f"show:{hwnd}:{cmd}") or 1),
-            mock.patch.object(win_input, "_activate_window", side_effect=lambda hwnd: calls.append(f"focus:{hwnd}")),
+            mock.patch.object(win_input, "_activate_window", side_effect=lambda hwnd, _tap_alt: calls.append(f"focus:{hwnd}")),
             mock.patch("core.win_input.time.sleep", side_effect=lambda sec: calls.append(f"sleep:{sec}")),
         ):
             ok = win_input.focus_roblox_and_run(lambda: calls.append("action") or True)
@@ -1454,10 +1454,10 @@ class SmokeTests(unittest.TestCase):
             launched_uris: list[str] = []
             resumed: list[str] = []
             with (
-                mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
-                mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
-                mock.patch.object(svc.player, "stop"),
-                mock.patch.object(svc.anti_afk, "stop"),
+                mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, side_effect=[True, False]),
+                mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, side_effect=[True, False]),
+                mock.patch.object(svc.player, "request_stop", return_value=None),
+                mock.patch.object(svc.anti_afk, "request_stop", return_value=None),
                 mock.patch.object(svc, "toggle_anti_afk", side_effect=lambda: resumed.append("afk") or True),
                 mock.patch.object(svc, "start_playback", side_effect=lambda: resumed.append("macro") or True),
                 mock.patch.object(svc.watchdog, "_try_soft_reconnect_click") as soft_mock,
@@ -1486,9 +1486,9 @@ class SmokeTests(unittest.TestCase):
             svc.watchdog._last_launch_ts = None
             state_seq = [RobloxState.NOT_RUNNING, RobloxState.FOREGROUND, RobloxState.FOREGROUND]
             with (
-                mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, side_effect=[False, False, False]),
-                mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
-                mock.patch.object(svc.anti_afk, "stop"),
+                mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, return_value=False),
+                mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, side_effect=[True, False]),
+                mock.patch.object(svc.anti_afk, "request_stop", return_value=None),
                 mock.patch.object(svc, "toggle_anti_afk", side_effect=lambda: resumed.append("afk") or True),
                 mock.patch("core.roblox_detector.terminate_roblox_processes") as term_crash_mock,
                 mock.patch("backend.reconnect_watchdog.os.startfile", side_effect=lambda uri: launched_uris.append(uri), create=True),
@@ -1536,7 +1536,7 @@ class SmokeTests(unittest.TestCase):
 
             with (
                 mock.patch("backend.reconnect_watchdog.time.monotonic", side_effect=fake_monotonic),
-                mock.patch.object(svc.watchdog._stop_event, "wait", side_effect=fake_wait),
+                mock.patch.object(svc.watchdog._recovery_event, "wait", side_effect=fake_wait),
                 mock.patch("backend.reconnect_watchdog.os.startfile", side_effect=lambda uri: launched_uris.append(uri), create=True),
                 mock.patch("core.roblox_detector.get_roblox_state", return_value=RobloxState.NOT_RUNNING),
                 mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=None),
@@ -2150,7 +2150,7 @@ class SmokeTests(unittest.TestCase):
         )
         from core.version import APP_VERSION, GITHUB_REPO
 
-        self.assertEqual(APP_VERSION, "1.4.5")
+        self.assertEqual(APP_VERSION, "1.4.6")
         self.assertEqual(GITHUB_REPO, "LolGOL/RobloxMacroSuite")
 
         self.assertTrue(is_newer_version("v1.4.1", "1.4.0"))
@@ -2220,114 +2220,46 @@ class SmokeTests(unittest.TestCase):
         self.assertEqual(req_obj.full_url, f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest")  # type: ignore[attr-defined]
         self.assertEqual(req_obj.get_header("User-agent"), USER_AGENT)  # type: ignore[attr-defined]
 
-    def test_updater_download_size_guard_and_windows_batch_script(self) -> None:
-        import subprocess
-        from core.updater import (
-            MIN_UPDATE_SIZE_BYTES,
-            STAGED_EXE_FILENAME,
-            UpdateDownloadWorker,
-            apply_windows_update_and_restart,
-            build_update_batch_script,
-        )
+    def test_updater_download_size_guard_and_progress(self) -> None:
+        import hashlib
+        import io
+        from core.updater import MIN_UPDATE_SIZE_BYTES, STAGED_EXE_FILENAME, UpdateDownloadWorker, VerifiedUpdate
 
-        # 1. Non-frozen source mode guard: must return False without spawning or modifying files
-        with (
-            mock.patch.object(sys, "frozen", False, create=True),
-            mock.patch("core.updater.subprocess.Popen") as popen_mock,
-        ):
-            self.assertFalse(apply_windows_update_and_restart(r"C:\Fake\RobloxMacroSuite.exe.new"))
-            popen_mock.assert_not_called()
-
-        # 2. Download worker validates > 5 MB and reports progress
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_path = Path(tmp_dir)
-            small_payload = b"MZ" + b"\x00" * 1024
-            chunks_small = [small_payload, b""]
-            fake_resp_small = mock.MagicMock()
-            fake_resp_small.__enter__.return_value = fake_resp_small
-            fake_resp_small.headers = {"Content-Length": str(len(small_payload))}
-            fake_resp_small.read.side_effect = lambda _n=65536: chunks_small.pop(0) if chunks_small else b""
-
-            dl_small = UpdateDownloadWorker(
-                download_url="https://example.com/RobloxMacroSuite.exe",
-                target_dir=tmp_path,
-            )
-            dl_failed: list[str] = []
-            dl_small.download_failed.connect(dl_failed.append)
-            with mock.patch("core.updater._HTTPS_OPENER.open", return_value=fake_resp_small):
-                dl_small.run()
-            self.assertEqual(len(dl_failed), 1)
-            self.assertFalse((tmp_path / STAGED_EXE_FILENAME).exists())
-
-            # Valid > 5 MB payload
-            big_size = MIN_UPDATE_SIZE_BYTES + 2048
-            half = big_size // 2
-            chunks_big = [b"MZ" + b"A" * (half - 2), b"B" * (big_size - half), b""]
-            fake_resp_big = mock.MagicMock()
-            fake_resp_big.__enter__.return_value = fake_resp_big
-            fake_resp_big.headers = {"Content-Length": str(big_size)}
-            fake_resp_big.read.side_effect = lambda _n=65536: chunks_big.pop(0) if chunks_big else b""
-
-            dl_ok = UpdateDownloadWorker(
-                download_url="https://example.com/RobloxMacroSuite.exe",
-                target_dir=tmp_path,
-            )
-            progress_vals: list[int] = []
-            finished_paths: list[str] = []
-            ok_failed: list[str] = []
-            dl_ok.progress_changed.connect(progress_vals.append)
-            dl_ok.download_finished.connect(finished_paths.append)
-            dl_ok.download_failed.connect(ok_failed.append)
-            with mock.patch("core.updater._HTTPS_OPENER.open", return_value=fake_resp_big):
-                dl_ok.run()
-
-            self.assertEqual(ok_failed, [])
-            self.assertEqual(len(finished_paths), 1)
-            staged = Path(finished_paths[0])
-            self.assertTrue(staged.is_file())
-            self.assertEqual(staged.name, STAGED_EXE_FILENAME)
-            self.assertEqual(progress_vals[0], 0)
-            self.assertEqual(progress_vals[-1], 100)
-
-            # 3. Frozen .bat generation & CREATE_NO_WINDOW spawn
-            script_preview = build_update_batch_script(
-                current_exe=r"C:\Apps\RobloxMacroSuite.exe",
-                staged_exe=staged,
-                pid=4242,
-            )
-            self.assertIn("PID 4242", script_preview)
-            self.assertIn("ping -n 3 127.0.0.1", script_preview)
-            self.assertIn('move /Y "', script_preview)
-            self.assertIn('start "" "C:\\Apps\\RobloxMacroSuite.exe"', script_preview)
-            self.assertIn('del "%~f0"', script_preview)
-
-            temp_dir = tmp_path / "temp_bat"
-            temp_dir.mkdir()
-            fake_exe = tmp_path / "RobloxMacroSuite.exe"
-            fake_exe.write_bytes(b"OLD")
-            with (
-                mock.patch.object(sys, "frozen", True, create=True),
-                mock.patch.object(sys, "executable", str(fake_exe)),
-                mock.patch.dict(os.environ, {"TEMP": str(temp_dir)}),
-                mock.patch("core.updater.subprocess.Popen") as popen_mock,
-            ):
-                applied = apply_windows_update_and_restart(str(staged))
-                self.assertTrue(applied)
-                popen_mock.assert_called_once()
-                popen_args, popen_kwargs = popen_mock.call_args
-                cmd_list = popen_args[0]
-                self.assertEqual(cmd_list[0], "cmd.exe")
-                self.assertEqual(cmd_list[1], "/c")
-                bat_file = Path(cmd_list[2])
-                self.assertTrue(bat_file.is_file())
-                self.assertEqual(bat_file.parent, temp_dir)
-                bat_content = bat_file.read_text(encoding="utf-8")
-                self.assertIn("move /Y", bat_content)
-                self.assertIn('del "%~f0"', bat_content)
-                self.assertEqual(
-                    popen_kwargs.get("creationflags"),
-                    getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+        for size in (MIN_UPDATE_SIZE_BYTES, MIN_UPDATE_SIZE_BYTES + 2048):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_path = Path(tmp_dir)
+                payload = b"MZ" + b"A" * (size - 2)
+                response = mock.MagicMock()
+                response.__enter__.return_value = response
+                response.headers = {"Content-Length": str(size)}
+                response.read.side_effect = io.BytesIO(payload).read
+                worker = UpdateDownloadWorker(
+                    download_url="https://example.com/RobloxMacroSuite.exe",
+                    target_dir=tmp_path,
+                    asset_digest=f"sha256:{hashlib.sha256(payload).hexdigest()}",
                 )
+                progress: list[int] = []
+                finished: list[VerifiedUpdate] = []
+                failed: list[str] = []
+                worker.progress_changed.connect(progress.append)
+                worker.download_finished.connect(finished.append)
+                worker.download_failed.connect(failed.append)
+
+                with mock.patch("core.updater._HTTPS_OPENER.open", return_value=response):
+                    worker.run()
+
+                self.assertEqual(progress[0], 0)
+                if size == MIN_UPDATE_SIZE_BYTES:
+                    self.assertIn("too small", failed[0])
+                    self.assertEqual(finished, [])
+                    self.assertEqual(list(tmp_path.iterdir()), [])
+                else:
+                    self.assertEqual(failed, [])
+                    self.assertEqual(len(finished), 1)
+                    staged = finished[0].path
+                    self.assertEqual(staged.name, STAGED_EXE_FILENAME)
+                    self.assertEqual(staged.read_bytes(), payload)
+                    self.assertEqual(progress[-1], 100)
 
     def test_settings_tab_updater_ui_and_source_notice(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -2338,8 +2270,9 @@ class SmokeTests(unittest.TestCase):
         from core.config_manager import ConfigManager
         from core.i18n import set_language, tr
         from core.profile_manager import ProfileManager
-        from core.updater import UpdateInfo
+        from core.updater import UpdateInfo, VerifiedUpdate
         from core.version import APP_VERSION
+        from core.windows_update import MissingRuntimeError, VC_RUNTIME_URL
         from main import load_stylesheet
         from ui.app import RobloxMacroApp
 
@@ -2414,9 +2347,37 @@ class SmokeTests(unittest.TestCase):
                         asset_digest=info.asset_digest, checksum_url=info.checksum_url,
                     )
                     worker.return_value.start.assert_called_once()
-                    st._on_download_worker_finished()
 
-                win.quit_application()
+                    update = VerifiedUpdate(tmp_path / "staged.exe", "a" * 64)
+                    worker.return_value.take_verified_update.return_value = True
+                    restarted = mock.Mock()
+                    st.restartRequested.connect(restarted)
+                    log = tmp_path / "RobloxMacroSuite.update.log"
+                    log.write_text("Update diagnostics", encoding="utf-8")
+                    with (
+                        mock.patch("ui.tabs.settings_tab.update_log_path", return_value=log),
+                        mock.patch(
+                            "ui.tabs.settings_tab.apply_windows_update_and_restart",
+                            side_effect=MissingRuntimeError(tr("set.upd_runtime_missing", url=VC_RUNTIME_URL)),
+                        ) as install,
+                    ):
+                        st._on_download_finished(update)
+                        install.assert_called_once_with(update)
+                        restarted.assert_not_called()
+                        self.assertTrue(st.install_update_btn.isEnabled())
+                        self.assertIn(f'href="{VC_RUNTIME_URL}"', st.update_status_lbl.text())
+                        self.assertTrue(st._update_log_btn.isVisible())
+                        app.processEvents()
+                        _check_geometry(st, "settings_tab_runtime_error")
+
+                    st._on_download_worker_finished()
+                    st.install_update_btn.click()
+                    with mock.patch("ui.tabs.settings_tab.apply_windows_update_and_restart") as install:
+                        st._on_download_finished(update)
+                    install.assert_called_once_with(update)
+                    restarted.assert_called_once_with()
+                    self.assertIn((tr("set.upd_restarting"), "info"), toasts)
+
                 app.processEvents()
 
     def test_vision_template_larger_than_search_rect_and_invalid_bounds(self) -> None:
@@ -2465,7 +2426,7 @@ class SmokeTests(unittest.TestCase):
             oversized_b64 = "A" * (vision.MAX_TEMPLATE_B64_CHARS + 64)
             bad_profile = {
                 "name": "corrupt_steps",
-                "version": "bad_ver",
+                "version": 1,
                 "settings": "not_a_dict",
                 "steps": [
                     "not_a_dict_step",
@@ -2533,49 +2494,18 @@ class SmokeTests(unittest.TestCase):
             self.assertEqual(imported_name, "from_list")
             self.assertEqual(len(svc.steps), 1)
 
-    def test_updater_cyrillic_spaces_percent_paths_and_network_errors(self) -> None:
+    def test_updater_truncation_and_network_errors(self) -> None:
+        import hashlib
         import io
         import json
-        import subprocess
         import urllib.error
         from core.updater import (
             MIN_UPDATE_SIZE_BYTES,
-            STAGED_EXE_FILENAME,
             UpdateCheckWorker,
             UpdateDownloadWorker,
-            build_update_batch_script,
         )
 
-        # 1. Batch script escaping for spaces, Cyrillic, and '%' characters + real cmd.exe swap test
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
-            base = Path(tmp_dir) / "Папка Пробелы 100% Тест"
-            base.mkdir(parents=True, exist_ok=True)
-            current_cmd = base / "RobloxMacroSuite.cmd"
-            staged_cmd = base / "RobloxMacroSuite.cmd.new"
-            current_cmd.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
-            staged_cmd.write_text("@echo off\r\nrem NEW_VERSION\r\nexit /b 0\r\n", encoding="utf-8")
-
-            script = build_update_batch_script(current_cmd, staged_cmd, pid=999999)
-            self.assertIn("chcp 65001 >nul", script)
-            self.assertIn("100%%", script)
-
-            bat_dir = Path(tmp_dir) / "Арсений & Пробелы 100%"
-            bat_dir.mkdir(parents=True, exist_ok=True)
-            bat_path = bat_dir / "rms_update_test.bat"
-            bat_path.write_text(script, encoding="utf-8")
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            proc = subprocess.run(
-                ["cmd.exe", "/c", bat_path.name],
-                cwd=str(bat_path.parent),
-                creationflags=creationflags,
-                timeout=15,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0)
-            self.assertFalse(staged_cmd.exists())
-            self.assertIn("NEW_VERSION", current_cmd.read_text(encoding="utf-8"))
-
-        # 2. Truncated >5MB download rejected when Content-Length mismatches actual bytes
+        # Truncated >5MB download rejected when Content-Length mismatches actual bytes
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_path = Path(tmp_dir)
             partial_size = MIN_UPDATE_SIZE_BYTES + 1024
@@ -2586,18 +2516,22 @@ class SmokeTests(unittest.TestCase):
             fake_resp.headers = {"Content-Length": str(expected_len)}
             fake_resp.read.side_effect = lambda _n=65536: chunks.pop(0) if chunks else b""
 
+            digest = hashlib.sha256(chunks[0]).hexdigest()
             dl = UpdateDownloadWorker(
                 download_url="https://example.com/RobloxMacroSuite.exe",
                 target_dir=tmp_path,
+                asset_digest=f"sha256:{digest}",
             )
             failed: list[str] = []
             dl.download_failed.connect(failed.append)
             with mock.patch("core.updater._HTTPS_OPENER.open", return_value=fake_resp):
                 dl.run()
-            self.assertEqual(len(failed), 1)
-            self.assertFalse((tmp_path / STAGED_EXE_FILENAME).exists())
+            from core.i18n import tr
 
-        # 3. HTTP 403 rate limit, URLError (no internet), and missing .exe asset
+            self.assertEqual(failed, [tr("set.upd_truncated", actual=partial_size, expected=expected_len)])
+            self.assertEqual(list(tmp_path.iterdir()), [])
+
+        # HTTP 403 rate limit, URLError (no internet), and missing .exe asset
         checker = UpdateCheckWorker(current_version="1.4.1")
         errors: list[str] = []
         checker.check_failed.connect(errors.append)
@@ -2675,17 +2609,18 @@ class SmokeTests(unittest.TestCase):
         # 2. MacroPlayer.stop(wait=False) releases held inputs immediately & scan-code keys
         released_calls: list[tuple[object, object]] = []
         player = MacroPlayer()
-        with player._input_lock:
-            player._held_keys["w"] = (0x11, False, None)
-            player._held_keys["__scan:30:0:0"] = (30, False, None)
-            player._held_buttons.add("left")
         with (
+            mock.patch("core.win_input.key_down", return_value=True),
+            mock.patch("core.win_input.mouse_down", return_value=True),
             mock.patch("core.win_input.key_up", side_effect=lambda key_name=None, scan_code=None, **_kw: released_calls.append((key_name, scan_code)) or True),
             mock.patch("core.win_input.mouse_up", side_effect=lambda button="left", **_kw: released_calls.append(("btn", button)) or True),
         ):
+            player._execute_step({"type": "key_down", "key": "w", "scan_code": 0x11})
+            player._execute_step({"type": "key_down", "scan_code": 30})
+            player._execute_step({"type": "mouse_down", "button": "left"})
             player.stop(wait=False)
         self.assertIn(("w", 0x11), released_calls)
-        self.assertIn(("__scan:30:0:0", 30), released_calls)
+        self.assertIn((None, 30), released_calls)
         self.assertIn(("btn", "left"), released_calls)
 
         # 3. Watchdog summary tracks active language dynamically
@@ -2717,7 +2652,7 @@ class SmokeTests(unittest.TestCase):
         wd = ReconnectWatchdog(get_config=lambda: {"enabled": True}, get_inactivity_elapsed=lambda: 0.0)
         events: list[str] = []
 
-        def fake_focus(fn, stop_event=None):
+        def fake_focus(fn, stop_event=None, *, tap_alt=None):
             self.assertIs(stop_event, wd._stop_event)
             return fn()
 
@@ -2746,13 +2681,12 @@ class SmokeTests(unittest.TestCase):
 
             # Watchdog restores autoclicker and dispatches via GUI thread when wrapped by BackendController
             ctrl = BackendController(service=svc)
-            svc.reconnect_config["auto_start_afk"] = False
-            svc.reconnect_config["auto_start_macro"] = False
+            svc.update_reconnect_config({"enabled": True, "auto_start_afk": False, "auto_start_macro": False})
             with (
                 mock.patch.object(type(svc.player), "is_playing", new_callable=mock.PropertyMock, return_value=False),
                 mock.patch.object(type(svc.anti_afk), "is_running", new_callable=mock.PropertyMock, return_value=False),
-                mock.patch.object(type(svc.autoclicker), "is_running", new_callable=mock.PropertyMock, side_effect=[True, True, False]),
-                mock.patch.object(svc.autoclicker, "stop"),
+                mock.patch.object(type(svc.autoclicker), "is_running", new_callable=mock.PropertyMock, return_value=True),
+                mock.patch.object(svc.autoclicker, "request_stop", return_value=None),
                 mock.patch.object(svc, "start_autoclicker", return_value=True) as clk_resume_mock,
             ):
                 svc._handle_watchdog_before_relaunch()
@@ -2921,6 +2855,251 @@ class SmokeTests(unittest.TestCase):
                 close_ov_mock.assert_called_once()
                 close_pick_mock.assert_called_once()
                 close_snip_mock.assert_called_once()
+
+
+class ConfigurationSafetyTests(unittest.TestCase):
+    def test_invalid_numeric_values_fall_back_without_discarding_other_options(self) -> None:
+        from core.config_manager import ConfigManager
+
+        for value in (
+            float("inf"), float("-inf"), float("nan"), "Infinity", "-Infinity", "NaN",
+            "1e400", "invalid", None, [], {}, True,
+        ):
+            with self.subTest(value=value):
+                afk = ConfigManager.sanitize_anti_afk(
+                    {"min_interval": value, "max_interval": value, "mode": "safe_zoom"}
+                )
+                reconnect = ConfigManager.sanitize_reconnect(
+                    {"load_delay_sec": value, "relaunch_load_delay": value, "enabled": True}
+                )
+                clicker = ConfigManager.sanitize_autoclicker(
+                    {"min_ms": value, "max_ms": value, "target": "right"}
+                )
+                self.assertEqual((afk["min_interval"], afk["max_interval"], afk["mode"]),
+                                 (45.0, 150.0, "safe_zoom"))
+                self.assertEqual((reconnect["load_delay_sec"], reconnect["relaunch_load_delay"],
+                                  reconnect["enabled"]), (15.0, 20, True))
+                self.assertEqual((clicker["min_ms"], clicker["max_ms"], clicker["target"]),
+                                 (45, 85, "right"))
+
+    def test_numeric_ranges_and_legacy_values(self) -> None:
+        from core.config_manager import ConfigManager
+
+        for sanitize, keys, value, expected in (
+            (ConfigManager.sanitize_anti_afk, ("min_interval", "max_interval"), -1, (45.0, 45.0)),
+            (ConfigManager.sanitize_anti_afk, ("min_interval", "max_interval"), 1e100, (3600.0, 3600.0)),
+            (ConfigManager.sanitize_anti_afk, ("min_interval", "max_interval"), 10**400, (45.0, 150.0)),
+            (ConfigManager.sanitize_reconnect, ("load_delay_sec", "relaunch_load_delay"), -1, (3.0, 5)),
+            (ConfigManager.sanitize_reconnect, ("load_delay_sec", "relaunch_load_delay"), 1e100, (120.0, 120)),
+            (ConfigManager.sanitize_autoclicker, ("min_ms", "max_ms"), -1, (10, 10)),
+            (ConfigManager.sanitize_autoclicker, ("min_ms", "max_ms"), 10**400, (5000, 5000)),
+        ):
+            with self.subTest(sanitizer=sanitize.__name__, expected=expected):
+                config = sanitize(dict.fromkeys(keys, value))
+                self.assertEqual(tuple(config[key] for key in keys), expected)
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(
+                '{"min_interval":"0.5","max_interval":"180.25",'
+                '"reconnect":{"load_delay_sec":"18.5","relaunch_load_delay":"21.6"},'
+                '"autoclicker":{"min_ms":"65","max_ms":85.9}}',
+                encoding="utf-8",
+            )
+            config = ConfigManager(path).load()
+            self.assertEqual(config["anti_afk"]["min_interval"], 0.5)
+            self.assertEqual(config["anti_afk"]["max_interval"], 180.25)
+            self.assertEqual(config["reconnect"]["load_delay_sec"], 18.5)
+            self.assertEqual(config["reconnect"]["relaunch_load_delay"], 22)
+            self.assertEqual(config["autoclicker"]["min_ms"], 65)
+            self.assertEqual(config["autoclicker"]["max_ms"], 85)
+            afk = ConfigManager.sanitize_anti_afk({"min_interval": 200, "max_interval": None})
+            self.assertEqual(afk["max_interval"], 200)
+            clicker = ConfigManager.sanitize_autoclicker({"min_ms": 200, "max_ms": None})
+            self.assertEqual(clicker["max_ms"], 200)
+
+    def test_load_and_save_recovers_non_finite_config(self) -> None:
+        import json
+
+        from core.config_manager import ConfigManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(
+                '{"anti_afk":{"min_interval":Infinity,"max_interval":NaN},'
+                '"reconnect":{"load_delay_sec":-Infinity,"relaunch_load_delay":"Infinity"},'
+                '"autoclicker":{"min_ms":null,"max_ms":Infinity},"hotkeys":{"record":"ctrl+f6"}}',
+                encoding="utf-8",
+            )
+            manager = ConfigManager(path)
+            config = manager.load()
+            self.assertEqual(config["hotkeys"]["record"], "ctrl+f6")
+            self.assertEqual(config["anti_afk"]["min_interval"], 45.0)
+            self.assertEqual(config["anti_afk"]["max_interval"], 150.0)
+            self.assertEqual(config["reconnect"]["load_delay_sec"], 15.0)
+            self.assertEqual(config["reconnect"]["relaunch_load_delay"], 20)
+            self.assertEqual(config["autoclicker"]["min_ms"], 45)
+            self.assertEqual(config["autoclicker"]["max_ms"], 85)
+            json.dumps(config, allow_nan=False)
+            manager.save_app({"language": "en"})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                             {**config, "app": manager.load_app()})
+            self.assertEqual(manager.load_app()["language"], "en")
+
+
+class RecordingSafetyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from backend.service import BackendCallbacks, MacroSuiteService
+        from core.config_manager import ConfigManager
+        from core.profile_manager import ProfileManager
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.toast = mock.Mock()
+        self.service = MacroSuiteService(
+            config_manager=ConfigManager(self.root / "config.json"),
+            profile_manager=ProfileManager(self.root / "profiles"),
+            callbacks=BackendCallbacks(on_toast=self.toast),
+        )
+        self.old_step = {"type": "mouse_move_rel", "dx": 12, "dy": 3, "delay": 0.1}
+        self.service.steps = [self.old_step.copy()]
+        self.service.create_profile("Example")
+        self.enterContext(mock.patch("core.roblox_detector.get_roblox_client_rect", return_value=None))
+
+    def test_failed_start_preserves_steps_and_dirty_for_clean_and_confirmed_profiles(self) -> None:
+        for dirty in (False, True):
+            with self.subTest(dirty=dirty):
+                if dirty:
+                    self.service.update_macro_settings(record_mouse_move=False)
+                revision = self.service.state_revision
+                start = mock.Mock(side_effect=RuntimeError("synthetic listener failure"))
+                with mock.patch.object(self.service.recorder, "start", start):
+                    if dirty:
+                        self.assertFalse(self.service.toggle_recording())
+                        start.assert_not_called()
+                    with self.assertLogs("backend.service", level="ERROR"):
+                        self.assertFalse(self.service.toggle_recording(
+                            confirmed_revision=revision if dirty else None,
+                        ))
+                    start.assert_called_once()
+                self.assertEqual(self.service.steps, [self.old_step])
+                self.assertIs(self.service.is_dirty, dirty)
+                self.assertEqual(self.service.state_revision, revision)
+                self.assertFalse(self.service.is_recording)
+                self.assertEqual(list(self.root.glob("profiles/*.json")),
+                                 [self.root / "profiles" / "Example.json"])
+        self.assertEqual(self.toast.call_count, 2)
+
+    def test_partial_start_cleans_up_listeners_and_allows_retry(self) -> None:
+        recorder = self.service.recorder
+        for failing_stage in ("mouse_constructor", "mouse_start", "rect_start"):
+            with self.subTest(stage=failing_stage):
+                keyboard_listener = mock.Mock()
+                mouse_listener = mock.Mock()
+                rect_thread = mock.Mock()
+                mouse_factory = mock.Mock(return_value=mouse_listener)
+                failure = RuntimeError(failing_stage)
+                if failing_stage == "mouse_constructor":
+                    mouse_factory.side_effect = failure
+                elif failing_stage == "mouse_start":
+                    mouse_listener.start.side_effect = failure
+                else:
+                    rect_thread.start.side_effect = failure
+                keyboard_listener.is_alive.return_value = failing_stage != "mouse_constructor"
+                mouse_listener.is_alive.return_value = failing_stage == "rect_start"
+                with (
+                    mock.patch("core.recorder.keyboard.Listener", return_value=keyboard_listener),
+                    mock.patch("core.recorder.mouse.Listener", mouse_factory),
+                    mock.patch("core.recorder.threading.Thread", return_value=rect_thread),
+                    self.assertLogs("backend.service", level="ERROR"),
+                ):
+                    self.assertFalse(self.service.toggle_recording())
+                self.assertFalse(recorder.is_recording)
+                self.assertIsNone(recorder._kb_listener)
+                self.assertIsNone(recorder._mouse_listener)
+                self.assertIsNone(recorder._rect_thread)
+                keyboard_listener.stop.assert_called_once()
+                if failing_stage == "mouse_constructor":
+                    keyboard_listener.start.assert_not_called()
+                    keyboard_listener.join.assert_not_called()
+                else:
+                    keyboard_listener.start.assert_called_once()
+                    keyboard_listener.join.assert_called_once_with(timeout=0.3)
+                    mouse_listener.stop.assert_called_once()
+                if failing_stage == "rect_start":
+                    mouse_listener.join.assert_called_once_with(timeout=0.3)
+                self.assertEqual(self.service.steps, [self.old_step])
+
+        with (
+            mock.patch("core.recorder.keyboard.Listener", return_value=mock.Mock()),
+            mock.patch("core.recorder.mouse.Listener", return_value=mock.Mock()),
+        ):
+            self.assertTrue(self.service.toggle_recording())
+            self.assertEqual(self.service.stop_recording(), [self.old_step])
+            self.assertFalse(self.service.is_dirty)
+            self.assertTrue(self.service.toggle_recording())
+            new_step = {"type": "mouse_move_rel", "dx": 5, "dy": 0}
+            recorder._append_step(dict(new_step))
+            steps = self.service.stop_recording()
+            self.assertEqual(len(steps), 1)
+            self.assertEqual(steps[0]["dx"], 5)
+            self.assertTrue(self.service.is_dirty)
+
+    def test_record_button_and_f6_share_confirmation_and_error_path(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from backend.qt_bridge import BackendController
+        from ui.app import RobloxMacroApp
+
+        app = QApplication.instance() or QApplication([])
+        controller = BackendController(service=self.service)
+        with mock.patch.object(controller, "start"):
+            window = RobloxMacroApp(controller=controller)
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.hide)
+        self.service.update_macro_settings(record_mouse_move=False)
+        start = mock.Mock(side_effect=RuntimeError("synthetic hook failure"))
+
+        def press_f6() -> None:
+            controller.hotkeyTriggered.emit("record")
+            app.processEvents()
+
+        with mock.patch.object(self.service.recorder, "start", start):
+            for trigger in (window.macro_tab.btn_record.click, press_f6):
+                with self.subTest(trigger=trigger.__name__):
+                    start.reset_mock()
+                    trigger()
+                    self.assertTrue(window.modal_overlay.isVisible())
+                    window.modal_overlay.close_overlay()
+                    start.assert_not_called()
+
+                    trigger()
+                    self.service.update_macro_settings(relative_mouse_mode=True)
+                    window.modal_overlay._accept()
+                    start.assert_not_called()
+
+                    trigger()
+                    with self.assertLogs("backend.service", level="ERROR"):
+                        window.modal_overlay._accept()
+                    start.assert_called_once()
+                    self.assertFalse(controller._drain_timer.isActive())
+                    self.assertEqual(self.service.steps, [self.old_step])
+                    self.assertTrue(self.service.is_dirty)
+                    self.service.update_macro_settings(relative_mouse_mode=False)
+
+        with (
+            mock.patch("core.recorder.keyboard.Listener", return_value=mock.Mock()),
+            mock.patch("core.recorder.mouse.Listener", return_value=mock.Mock()),
+        ):
+            for trigger in (window.macro_tab.btn_record.click, press_f6):
+                trigger()
+                window.modal_overlay._accept()
+                self.assertTrue(controller._drain_timer.isActive())
+                self.assertEqual(window.macro_tab.steps_table.rowCount(), 0)
+                trigger()
+                self.assertFalse(controller._drain_timer.isActive())
+                self.assertEqual(window.macro_tab.steps_table.rowCount(), 1)
+                self.assertEqual(self.service.steps, [self.old_step])
+                self.assertTrue(self.service.is_dirty)
 
 
 if __name__ == "__main__":

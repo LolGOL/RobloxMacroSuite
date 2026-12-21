@@ -1,0 +1,9 @@
+{
+  "name": "synthetic-unknown-step",
+  "version": 1,
+  "steps": [
+    {"type": "key_down", "key": "space", "delay": 0},
+    {"type": "future_step", "delay": {"unit": "frames", "value": 3}, "template_b64": {"future_encoding": true}},
+    {"type": "key_up", "key": "space", "delay": 0.1}
+  ]
+}

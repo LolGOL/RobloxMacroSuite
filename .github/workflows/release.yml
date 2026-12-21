@@ -40,6 +40,18 @@ jobs:
             dist/*/BINARIES.txt
             dist/*/BUILD-VERSIONS.txt
 
+      - name: Upload Windows acceptance build
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-acceptance-build
+          if-no-files-found: error
+          path: |
+            dist/*/RobloxMacroSuite.exe
+            dist/*/RobloxMacroSuite.exe.sha256
+            dist/*/*-relink.zip
+            dist/*/*-relink.zip.sha256
+
       - name: Check release tag and permission
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -56,17 +68,9 @@ jobs:
         with:
           draft: true
           make_latest: false
-          generate_release_notes: true
+          name: RobloxMacroSuite v1.4.6 — Stability, Input Safety & Update Reliability
+          body_path: docs/releases/v1.4.6.md
           fail_on_unmatched_files: true
-          body: |
-            Windows 10/11 x64. Install the [Microsoft Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) before launching v1.4.5.
-            This release requires a manual update from v1.4.4. Install the runtime, verify the EXE checksum, then replace the old EXE.
-
-            v1.4.5 adds third-party notices and a matching LGPL relinking kit, uses the system Visual C++ Runtime, and refreshes the application icon. OneFile and in-app update support are retained.
-
-            Qt, PySide6, Shiboken6 and pynput are used under LGPLv3.
-            Download the matching -relink.zip below for library sources,
-            build files, notices and installation instructions (licenses/SOURCES.txt).
           files: |
             dist/*/RobloxMacroSuite.exe
             dist/*/RobloxMacroSuite.exe.sha256

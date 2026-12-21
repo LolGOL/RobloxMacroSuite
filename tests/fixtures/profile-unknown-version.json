@@ -1,0 +1,6 @@
+{
+  "name": "synthetic-unknown-version",
+  "version": 99,
+  "steps": [{"type": "wait", "delay": 0.25}],
+  "example_future_metadata": {"keep": [1, 2, 3]}
+}

@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import logging
 import random
 import threading
 from typing import Callable
 
 from core import win_input
 from core.i18n import tr
-
-logger = logging.getLogger(__name__)
+from core.input_ownership import InputOwnership
 
 ACTION_SPAM = "spam"
 ACTION_HOLD = "hold"
@@ -29,6 +27,8 @@ class AutoClickerWorker:
         on_finished: Callable[[], None] | None = None,
         on_input_success: Callable[[], None] | None = None,
         on_uipi_blocked: Callable[[], None] | None = None,
+        *,
+        inputs: InputOwnership | None = None,
     ) -> None:
         self.on_status = on_status
         self.on_finished = on_finished
@@ -36,11 +36,9 @@ class AutoClickerWorker:
         self.on_uipi_blocked = on_uipi_blocked
 
         self._lock = threading.Lock()
-        self._input_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._held_button: str | None = None
-        self._held_key: str | None = None
+        self._inputs = inputs or InputOwnership()
 
     @property
     def is_running(self) -> bool:
@@ -93,73 +91,45 @@ class AutoClickerWorker:
             self._thread.start()
         return True
 
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop_event.is_set()
+
+    def request_stop(self) -> threading.Thread | None:
+        with self._lock:
+            self._stop_event.set()
+            return self._thread
+
     def stop(self, wait: bool = False, timeout: float = 1.5) -> None:
-        self._stop_event.set()
-        if wait:
-            with self._lock:
-                thread = self._thread
-            if thread is not None and thread.is_alive() and threading.current_thread() is not thread:
-                thread.join(timeout=timeout)
-        self._release_all_inputs()
+        thread = self.request_stop()
+        if wait and thread is not None and threading.current_thread() is not thread:
+            thread.join(timeout=timeout)
+        # Retry failed releases for an idle worker, without touching a later run.
+        with self._lock:
+            if self._stop_event.is_set() and self._thread is None:
+                self._release_all_inputs()
 
     def _release_all_inputs(self) -> None:
-        with self._input_lock:
-            btn = self._held_button
-            self._held_button = None
-            key = self._held_key
-            self._held_key = None
-
-        if btn is not None:
-            try:
-                win_input.mouse_up(button=btn)
-            except Exception as exc:
-                logger.warning("Failed to release mouse button %s: %s", btn, exc)
-
-        if key is not None:
-            try:
-                win_input.key_up(key_name=key)
-            except Exception as exc:
-                logger.warning("Failed to release key %s: %s", key, exc)
+        self._inputs.release_all(self._stop_event)
 
     def _press_target(self, target: str) -> bool:
         if target in MOUSE_TARGETS:
-            ok = win_input.mouse_down(button=target)
-            if ok:
-                with self._input_lock:
-                    self._held_button = target
-            return ok
-        ok = win_input.key_down(key_name=target)
-        if ok:
-            with self._input_lock:
-                self._held_key = target
-        return ok
+            return self._inputs.mouse_down(self._stop_event, target)
+        return self._inputs.key_down(self._stop_event, target)
 
     def _spam_once(self, target: str) -> bool:
-        if target in MOUSE_TARGETS:
-            if not win_input.mouse_down(button=target):
-                return False
-            with self._input_lock:
-                self._held_button = target
-            try:
-                self._stop_event.wait(0.015)
-            finally:
-                up_ok = win_input.mouse_up(button=target)
-                with self._input_lock:
-                    if self._held_button == target:
-                        self._held_button = None
-            return up_ok
-
-        if not win_input.key_down(key_name=target):
+        if not self._press_target(target):
             return False
-        with self._input_lock:
-            self._held_key = target
+        is_mouse = target in MOUSE_TARGETS
         try:
-            self._stop_event.wait(0.02)
+            self._stop_event.wait(0.015 if is_mouse else 0.02)
         finally:
-            up_ok = win_input.key_up(key_name=target)
-            with self._input_lock:
-                if self._held_key == target:
-                    self._held_key = None
+            if is_mouse:
+                up_ok = self._inputs.mouse_up(self._stop_event, target)
+            else:
+                up_ok = self._inputs.key_up(self._stop_event, target)
+        if not up_ok:
+            self._release_all_inputs()
         return up_ok
 
     def _run(
@@ -171,12 +141,12 @@ class AutoClickerWorker:
         require_roblox: bool | Callable[[], bool],
     ) -> None:
         label = target.upper()
-        self._emit_status(
-            tr("ac.active_hold", label=label)
-            if mode == ACTION_HOLD
-            else tr("ac.active_spam", label=label, low=low_ms, high=high_ms)
-        )
         try:
+            self._emit_status(
+                tr("ac.active_hold", label=label)
+                if mode == ACTION_HOLD
+                else tr("ac.active_spam", label=label, low=low_ms, high=high_ms)
+            )
             while not self._stop_event.is_set():
                 if self._eval_flag(require_roblox) and not win_input.is_roblox_active():
                     self._release_all_inputs()
@@ -185,9 +155,7 @@ class AutoClickerWorker:
                     continue
 
                 if mode == ACTION_HOLD:
-                    with self._input_lock:
-                        has_held = self._held_button is not None or self._held_key is not None
-                    if not has_held:
+                    if not self._inputs.has_inputs(self._stop_event):
                         ok = self._press_target(target)
                         if not ok and win_input.consume_input_blocked():
                             if self.on_uipi_blocked is not None:

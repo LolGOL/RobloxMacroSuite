@@ -1,0 +1,7 @@
+{
+  "min_interval": "0.5",
+  "max_interval": 10,
+  "allowed_keys": ["A", "space", "a", "invalid"],
+  "mode": "safe_zoom",
+  "only_roblox": false
+}

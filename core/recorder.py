@@ -10,6 +10,7 @@ from typing import Any, Callable
 from pynput import keyboard, mouse
 
 from core import roblox_detector
+from core.diagnostics import LOCAL
 from core.win_input import resolve_scan_code
 
 logger = logging.getLogger(__name__)
@@ -176,13 +177,13 @@ class MacroRecorder:
         with self._lock:
             return self._recording
 
-    def get_steps_snapshot(self) -> list[dict[str, Any]]:
+    def get_steps_snapshot(self, start: int = 0) -> list[dict[str, Any]]:
         """Return a thread-safe shallow copy of recorded steps."""
         with self._lock:
-            return [dict(step) for step in self._steps]
+            return [dict(step) for step in self._steps[start:]]
 
-    def _refresh_rect_loop(self) -> None:
-        while not self._rect_stop_event.wait(0.15):
+    def _refresh_rect_loop(self, cancel: threading.Event) -> None:
+        while not cancel.wait(0.15):
             try:
                 rect = roblox_detector.get_roblox_client_rect()
             except Exception as exc:
@@ -190,12 +191,12 @@ class MacroRecorder:
                 rect = None
             now = time.perf_counter()
             with self._lock:
-                if not self._recording:
+                if cancel.is_set():
                     break
                 self._cached_client_rect = rect
                 self._rect_cache_ts = now
 
-    def _get_cached_client_rect(self) -> tuple[int, int, int, int] | None:
+    def _get_cached_client_rect(self, cancel: threading.Event) -> tuple[int, int, int, int] | None:
         with self._lock:
             if self._rect_thread is not None and self._rect_thread.is_alive():
                 return self._cached_client_rect
@@ -204,8 +205,9 @@ class MacroRecorder:
                 return self._cached_client_rect
         rect = roblox_detector.get_roblox_client_rect()
         with self._lock:
-            self._cached_client_rect = rect
-            self._rect_cache_ts = time.perf_counter()
+            if not cancel.is_set():
+                self._cached_client_rect = rect
+                self._rect_cache_ts = time.perf_counter()
         return rect
 
     def start(
@@ -214,70 +216,76 @@ class MacroRecorder:
         relative_mouse_mode: bool | None = None,
     ) -> None:
         initial_rect = roblox_detector.get_roblox_client_rect()
-        with self._lock:
-            if self._recording:
-                return
-            if record_mouse_move is not None:
-                self.record_mouse_move = record_mouse_move
-            if relative_mouse_mode is not None:
-                self.relative_mouse_mode = relative_mouse_mode
-            self._steps = []
-            self._pressed_keys.clear()
-            self._suppressed_keys.clear()
-            now = time.perf_counter()
-            self._last_event_time = now
-            self._last_move_time = now
-            self._last_move_pos = None
-            self._cached_client_rect = initial_rect
-            self._rect_cache_ts = now
-
-            kb_listener = keyboard.Listener(
-                on_press=self._on_key_press,
-                on_release=self._on_key_release,
-            )
-            mouse_listener = mouse.Listener(
-                on_move=self._on_mouse_move,
-                on_click=self._on_mouse_click,
-                on_scroll=self._on_mouse_scroll,
-            )
-            kb_listener.daemon = True
-            mouse_listener.daemon = True
-            self._rect_stop_event.clear()
-            rect_thread = threading.Thread(
-                target=self._refresh_rect_loop,
-                daemon=True,
-                name="RecorderRectCacheThread",
-            )
-            self._kb_listener = kb_listener
-            self._mouse_listener = mouse_listener
-            self._rect_thread = rect_thread
-            self._recording = True
-            try:
-                kb_listener.start()
-                mouse_listener.start()
+        listeners: list[keyboard.Listener | mouse.Listener] = []
+        cancel = threading.Event()
+        try:
+            with self._lock:
+                if self._recording:
+                    return
+                kb_listener = keyboard.Listener(
+                    on_press=lambda key: self._on_key_press(key, cancel=cancel),
+                    on_release=lambda key: self._on_key_release(key, cancel=cancel),
+                )
+                listeners.append(kb_listener)
+                mouse_listener = mouse.Listener(
+                    on_move=lambda x, y: self._on_mouse_move(x, y, cancel=cancel),
+                    on_click=lambda x, y, button, pressed: self._on_mouse_click(x, y, button, pressed, cancel=cancel),
+                    on_scroll=lambda x, y, dx, dy: self._on_mouse_scroll(x, y, dx, dy, cancel=cancel),
+                )
+                listeners.append(mouse_listener)
+                rect_thread = threading.Thread(
+                    target=self._refresh_rect_loop,
+                    args=(cancel,),
+                    daemon=True,
+                    name="RecorderRectCacheThread",
+                )
+                for listener in listeners:
+                    listener.daemon = True
+                    listener.start()
                 rect_thread.start()
-            except Exception:
-                self._recording = False
-                self._kb_listener = None
-                self._mouse_listener = None
-                self._rect_thread = None
-                self._rect_stop_event.set()
-                for listener in (kb_listener, mouse_listener):
-                    try:
-                        listener.stop()
-                    except Exception as exc:
-                        logger.debug("Cleanup listener after failed start: %s", exc)
-                raise
+                self._rect_stop_event = cancel
+
+                if record_mouse_move is not None:
+                    self.record_mouse_move = record_mouse_move
+                if relative_mouse_mode is not None:
+                    self.relative_mouse_mode = relative_mouse_mode
+                self._steps = []
+                self._pressed_keys.clear()
+                self._suppressed_keys.clear()
+                now = time.perf_counter()
+                self._last_event_time = now
+                self._last_move_time = now
+                self._last_move_pos = None
+                self._cached_client_rect = initial_rect
+                self._rect_cache_ts = now
+                self._kb_listener = kb_listener
+                self._mouse_listener = mouse_listener
+                self._rect_thread = rect_thread
+                self._recording = True
+        except Exception:
+            cancel.set()
+            # Callbacks may be waiting for _lock while the listeners stop.
+            for listener in listeners:
+                try:
+                    listener.stop()
+                except Exception as exc:
+                    logger.debug("Cleanup listener after failed start: %s", exc)
+            for listener in listeners:
+                try:
+                    if listener.is_alive():
+                        listener.join(timeout=0.3)
+                except Exception as exc:
+                    logger.debug("Join listener after failed start: %s", exc)
+            raise
 
     def stop(self) -> list[dict[str, Any]]:
-        self._rect_stop_event.set()
         with self._lock:
             if not self._recording:
                 return [dict(step) for step in self._steps]
             self._recording = False
+            self._rect_stop_event.set()
             kb = self._kb_listener
             ms = self._mouse_listener
-            rt = self._rect_thread
             self._kb_listener = None
             self._mouse_listener = None
             self._rect_thread = None
@@ -344,22 +352,12 @@ class MacroRecorder:
             self._rect_cache_ts = 0.0
             steps_copy = [dict(step) for step in self._steps]
 
-        if rt is not None and threading.current_thread() is not rt:
-            rt.join(timeout=0.3)
-        if kb is not None:
-            try:
-                kb.stop()
-                if threading.current_thread() is not kb:
-                    kb.join(timeout=0.3)
-            except Exception as exc:
-                logger.debug("Failed to stop keyboard listener: %s", exc)
-        if ms is not None:
-            try:
-                ms.stop()
-                if threading.current_thread() is not ms:
-                    ms.join(timeout=0.3)
-            except Exception as exc:
-                logger.debug("Failed to stop mouse listener: %s", exc)
+        for listener in (kb, ms):
+            if listener is not None:
+                try:
+                    listener.stop()
+                except Exception:
+                    logger.warning("Could not stop a macro recording listener", extra=LOCAL)
         return steps_copy
 
     def _is_hotkey_combo_locked(self, name: str) -> bool:
@@ -379,10 +377,11 @@ class MacroRecorder:
                 return True
         return False
 
-    def _append_step(self, step: dict[str, Any]) -> None:
+    def _append_step(self, step: dict[str, Any], cancel: threading.Event | None = None) -> None:
+        cancel = cancel if cancel is not None else self._rect_stop_event
         callback = self.on_step
         with self._lock:
-            if not self._recording:
+            if cancel.is_set() or not self._recording:
                 return
             now = time.perf_counter()
             delay = round(max(0.0, now - self._last_event_time), 4)
@@ -391,15 +390,16 @@ class MacroRecorder:
             self._steps.append(step)
             idx = len(self._steps)
             step_copy = dict(step)
-        if callback is not None:
+        if callback is not None and not cancel.is_set():
             callback(step_copy, idx)
 
-    def _on_key_press(self, key: keyboard.Key | keyboard.KeyCode) -> None:
+    def _on_key_press(self, key: keyboard.Key | keyboard.KeyCode, *, cancel: threading.Event | None = None) -> None:
+        cancel = cancel if cancel is not None else self._rect_stop_event
         name, vk, scan, ext = normalize_pynput_key(key)
         if scan <= 0:
             return
         with self._lock:
-            if not self._recording or name in self._pressed_keys:
+            if cancel.is_set() or not self._recording or name in self._pressed_keys:
                 return
             if self._is_hotkey_combo_locked(name):
                 self._suppressed_keys.add(name)
@@ -412,15 +412,17 @@ class MacroRecorder:
                 "vk": vk,
                 "scan_code": scan,
                 "extended": ext,
-            }
+            },
+            cancel,
         )
 
-    def _on_key_release(self, key: keyboard.Key | keyboard.KeyCode) -> None:
+    def _on_key_release(self, key: keyboard.Key | keyboard.KeyCode, *, cancel: threading.Event | None = None) -> None:
+        cancel = cancel if cancel is not None else self._rect_stop_event
         name, vk, scan, ext = normalize_pynput_key(key)
         if scan <= 0:
             return
         with self._lock:
-            if not self._recording:
+            if cancel.is_set() or not self._recording:
                 return
             if name in self._ignored_single_keys or name in self._suppressed_keys:
                 self._suppressed_keys.discard(name)
@@ -433,16 +435,18 @@ class MacroRecorder:
                 "vk": vk,
                 "scan_code": scan,
                 "extended": ext,
-            }
+            },
+            cancel,
         )
 
-    def _on_mouse_move(self, x: int, y: int) -> None:
+    def _on_mouse_move(self, x: int, y: int, *, cancel: threading.Event | None = None) -> None:
+        cancel = cancel if cancel is not None else self._rect_stop_event
         ix, iy = int(x), int(y)
         now = time.perf_counter()
         rel_step: dict[str, Any] | None = None
         abs_step: dict[str, Any] | None = None
         with self._lock:
-            if not self._recording or not self.record_mouse_move:
+            if cancel.is_set() or not self._recording or not self.record_mouse_move:
                 return
             if (now - self._last_move_time) < self.move_sample_interval:
                 return
@@ -465,20 +469,21 @@ class MacroRecorder:
                 abs_step = {"type": "mouse_move"}
 
         if rel_step is not None:
-            self._append_step(rel_step)
+            self._append_step(rel_step, cancel)
         elif abs_step is not None:
-            client_rect = self._get_cached_client_rect()
+            client_rect = self._get_cached_client_rect(cancel)
             abs_step.update(roblox_detector.encode_point_for_step(ix, iy, client_rect))
-            self._append_step(abs_step)
+            self._append_step(abs_step, cancel)
 
-    def _on_mouse_click(self, x: int, y: int, button: mouse.Button, pressed: bool) -> None:
+    def _on_mouse_click(self, x: int, y: int, button: mouse.Button, pressed: bool, *, cancel: threading.Event | None = None) -> None:
+        cancel = cancel if cancel is not None else self._rect_stop_event
         btn_name = _MOUSE_BUTTON_MAP.get(button)
         if not btn_name:
             btn_name = getattr(button, "name", "left").lower()
             if btn_name not in {"left", "right", "middle", "x1", "x2"}:
                 return
         with self._lock:
-            if not self._recording:
+            if cancel.is_set() or not self._recording:
                 return
             rel = self.relative_mouse_mode
         step: dict[str, Any] = {
@@ -488,11 +493,12 @@ class MacroRecorder:
         if not rel:
             client_rect = roblox_detector.get_roblox_client_rect()
             step.update(roblox_detector.encode_point_for_step(int(x), int(y), client_rect))
-        self._append_step(step)
+        self._append_step(step, cancel)
 
-    def _on_mouse_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
+    def _on_mouse_scroll(self, x: int, y: int, dx: int, dy: int, *, cancel: threading.Event | None = None) -> None:
+        cancel = cancel if cancel is not None else self._rect_stop_event
         with self._lock:
-            if not self._recording:
+            if cancel.is_set() or not self._recording:
                 return
             rel = self.relative_mouse_mode
         step: dict[str, Any] = {
@@ -503,4 +509,4 @@ class MacroRecorder:
         if not rel:
             client_rect = roblox_detector.get_roblox_client_rect()
             step.update(roblox_detector.encode_point_for_step(int(x), int(y), client_rect))
-        self._append_step(step)
+        self._append_step(step, cancel)

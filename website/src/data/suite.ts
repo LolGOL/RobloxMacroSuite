@@ -263,7 +263,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         {
           label: "Distribution",
           value: "Portable .exe",
-          detail: "No installer needed. Python is bundled.",
+          detail: "Python is bundled. Install the Microsoft Visual C++ Redistributable (x64).",
         },
         {
           label: "Input Architecture",
@@ -288,12 +288,12 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       privacy:
         "Global keyboard and mouse hooks detect shortcuts and record input. Playback simulates input. Screen checks sample pixels, and captured templates can remain in profiles. Keep config.json and profiles private. They live beside the EXE or under %APPDATA%\\RobloxMacroSuite if that folder is read-only.",
       updates:
-        "Manual update checks contact GitHub Releases. The updater downloads over HTTPS and checks SHA-256 when a digest or checksum file exists. Without either, it checks only file size and the MZ header. Watchdog reads local Roblox logs and can restart the client to reconnect.",
+        "Manual update checks contact GitHub Releases. The updater downloads over HTTPS. Starting with v1.4.6, it requires SHA-256 and keeps a recovery copy. Bounded local diagnostics omit recorded input and profile contents. Watchdog reads local Roblox logs and can restart the client to reconnect.",
       rules: "Check Roblox and experience rules before automating. Unattended play can lead to account penalties.",
       runtimeLink: "Install Microsoft Visual C++ Redistributable (x64)",
       smartscreenTitle: "Before you run the EXE",
       smartscreenBefore:
-        "Update from v1.4.4 manually. Compare the EXE checksum with ",
+        "Update from v1.4.4 manually. When v1.4.6 is published, use a manual upgrade from v1.4.5 as well. Back up the old EXE and profiles, then compare the release checksum with ",
       smartscreenAction: "Get-FileHash .\\RobloxMacroSuite.exe -Algorithm SHA256",
       smartscreenMid: ". Only run the ",
       smartscreenAfter:
@@ -543,7 +543,7 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
         {
           label: "Формат поставки",
           value: "Портативный .exe",
-          detail: "Установка не требуется. Python входит в сборку.",
+          detail: "Python входит в сборку. Установите Microsoft Visual C++ Redistributable (x64).",
         },
         {
           label: "Архитектура ввода",
@@ -568,12 +568,12 @@ export const SITE_COPY: Record<Locale, SiteCopy> = {
       privacy:
         "Глобальные перехватчики клавиатуры и мыши отслеживают горячие клавиши и записывают ввод. Воспроизведение имитирует ввод. Проверки экрана считывают пиксели, а снимки шаблонов могут сохраняться в профилях. Не публикуйте config.json и профили без проверки. Они хранятся рядом с EXE или в %APPDATA%\\RobloxMacroSuite, если папка недоступна для записи.",
       updates:
-        "Ручная проверка обновлений обращается к GitHub Releases. Обновление загружается по HTTPS. Если GitHub не передал SHA-256 и нет файла контрольной суммы, проверяются только размер и заголовок MZ. Watchdog читает локальные журналы Roblox и может перезапустить клиент для повторного подключения.",
+        "Ручная проверка обновлений обращается к GitHub Releases. Обновление загружается по HTTPS. Начиная с v1.4.6 требуется SHA-256, а установщик сохраняет резервную копию. Ограниченные локальные журналы исключают записанный ввод и содержимое профилей. Watchdog читает локальные журналы Roblox и может перезапустить клиент для повторного подключения.",
       rules: "Проверьте правила Roblox и конкретной игры. Игра без участия пользователя может привести к санкциям для аккаунта.",
       runtimeLink: "Установите Microsoft Visual C++ Redistributable (x64)",
       smartscreenTitle: "Перед запуском EXE",
       smartscreenBefore:
-        "Обновите v1.4.4 вручную. Сравните контрольную сумму EXE с результатом команды ",
+        "Обновите v1.4.4 вручную. После публикации v1.4.6 используйте ручное обновление и с v1.4.5. Скопируйте старый EXE и профили, затем сравните контрольную сумму релиза с результатом команды ",
       smartscreenAction: "Get-FileHash .\\RobloxMacroSuite.exe -Algorithm SHA256",
       smartscreenMid: ". Запускайте ",
       smartscreenAfter:

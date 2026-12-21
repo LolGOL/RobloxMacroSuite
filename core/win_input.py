@@ -376,15 +376,22 @@ def resolve_scan_code(key_name: str | None = None, vk: int | None = None) -> Tup
     return 0, False
 
 
-def key_down(key_name: str | None = None, scan_code: int | None = None, extended: bool | None = None, vk: int | None = None) -> bool:
-    """Press a key using hardware scan code (KEYEVENTF_SCANCODE)."""
+def resolve_key_scan(
+    key_name: str | None, scan_code: int | None, extended: bool | None, vk: int | None,
+) -> tuple[int, bool]:
+    """Resolve the physical identity used by both ownership and SendInput."""
     if scan_code is None or scan_code <= 0:
         scan_code, resolved_ext = resolve_scan_code(key_name=key_name, vk=vk)
         if extended is None:
             extended = resolved_ext
     elif extended is None:
         extended = bool(key_name and key_name.strip().lower() in EXTENDED_KEYS)
+    return scan_code, bool(extended)
 
+
+def key_down(key_name: str | None = None, scan_code: int | None = None, extended: bool | None = None, vk: int | None = None) -> bool:
+    """Press a key using hardware scan code (KEYEVENTF_SCANCODE)."""
+    scan_code, extended = resolve_key_scan(key_name, scan_code, extended, vk)
     if scan_code <= 0:
         return False
 
@@ -401,13 +408,7 @@ def key_down(key_name: str | None = None, scan_code: int | None = None, extended
 
 def key_up(key_name: str | None = None, scan_code: int | None = None, extended: bool | None = None, vk: int | None = None) -> bool:
     """Release a key using hardware scan code (KEYEVENTF_SCANCODE | KEYEVENTF_KEYUP)."""
-    if scan_code is None or scan_code <= 0:
-        scan_code, resolved_ext = resolve_scan_code(key_name=key_name, vk=vk)
-        if extended is None:
-            extended = resolved_ext
-    elif extended is None:
-        extended = bool(key_name and key_name.strip().lower() in EXTENDED_KEYS)
-
+    scan_code, extended = resolve_key_scan(key_name, scan_code, extended, vk)
     if scan_code <= 0:
         return False
 
@@ -924,7 +925,7 @@ def _tap_vk_menu() -> None:
     _send_input(down, up, track_uipi=False)
 
 
-def _activate_window(hwnd: int) -> None:
+def _activate_window(hwnd: int, tap_alt: Callable[[], None] | None = None) -> None:
     """Bring hwnd to foreground using AttachThreadInput and VK_MENU fallback."""
     if not hwnd or not user32.IsWindow(hwnd):
         return
@@ -946,7 +947,7 @@ def _activate_window(hwnd: int) -> None:
 
         user32.BringWindowToTop(hwnd)
         if not user32.SetForegroundWindow(hwnd):
-            _tap_vk_menu()
+            (tap_alt or _tap_vk_menu)()
             user32.BringWindowToTop(hwnd)
             user32.SetForegroundWindow(hwnd)
     finally:
@@ -959,8 +960,12 @@ def _activate_window(hwnd: int) -> None:
 def focus_roblox_and_run(
     action_fn: Callable[[], Any],
     stop_event: threading.Event | None = None,
+    *,
+    tap_alt: Callable[[], None] | None = None,
 ) -> bool:
     """Temporarily focus RobloxPlayerBeta.exe, run action_fn, and restore previous window."""
+    if stop_event is not None and stop_event.is_set():
+        return False
     if is_roblox_active():
         result = action_fn()
         return True if result is None else bool(result)
@@ -974,7 +979,7 @@ def focus_roblox_and_run(
     try:
         if was_minimized:
             user32.ShowWindow(roblox_hwnd, SW_RESTORE)
-        _activate_window(roblox_hwnd)
+        _activate_window(roblox_hwnd, tap_alt)
         if stop_event is not None:
             if stop_event.wait(0.15):
                 return False
@@ -986,4 +991,4 @@ def focus_roblox_and_run(
         if was_minimized:
             user32.ShowWindow(roblox_hwnd, SW_MINIMIZE)
         if prev_hwnd and prev_hwnd != roblox_hwnd:
-            _activate_window(prev_hwnd)
+            _activate_window(prev_hwnd, tap_alt)

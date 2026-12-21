@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import math
 import os
 from pathlib import Path
 import threading
 from typing import Any
 
+from core.diagnostics import LOCAL
 from core.paths import get_app_dir
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_ANTI_AFK_CONFIG: dict[str, Any] = {
     "min_interval": 45.0,
@@ -65,6 +70,25 @@ VALID_AFK_MODES = {"random", "ping_pong", "safe_zoom"}
 VALID_AFK_KEYS = ("w", "a", "s", "d", "space")
 
 
+def _finite_float(value: Any, default: float) -> float:
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return number if math.isfinite(number) else default
+
+
+def _config_int(value: Any, default: int) -> int:
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 class ConfigManager:
     """Manage persistent application settings stored in `config.json`."""
 
@@ -82,21 +106,12 @@ class ConfigManager:
         if not isinstance(raw, dict):
             return cfg
 
-        try:
-            min_val = float(raw.get("min_interval", cfg["min_interval"]))
-            if min_val > 0:
-                cfg["min_interval"] = min_val
-        except (TypeError, ValueError):
-            pass
-
-        try:
-            max_val = float(raw.get("max_interval", cfg["max_interval"]))
-            if max_val >= cfg["min_interval"]:
-                cfg["max_interval"] = max_val
-            else:
-                cfg["max_interval"] = cfg["min_interval"]
-        except (TypeError, ValueError):
-            cfg["max_interval"] = max(cfg["min_interval"], float(cfg["max_interval"]))
+        # Use the editor's upper limit and preserve legacy positive intervals.
+        min_val = _finite_float(raw.get("min_interval"), cfg["min_interval"])
+        if min_val > 0:
+            cfg["min_interval"] = min(3600.0, min_val)
+        max_val = _finite_float(raw.get("max_interval"), cfg["max_interval"])
+        cfg["max_interval"] = max(cfg["min_interval"], min(3600.0, max_val))
 
         keys_raw = raw.get("allowed_keys")
         if isinstance(keys_raw, list):
@@ -167,20 +182,14 @@ class ConfigManager:
             cfg["place_id"] = digits
         if "link_code" in raw:
             cfg["link_code"] = str(raw.get("link_code", "")).strip()
-        try:
-            delay = float(raw.get("load_delay_sec", cfg["load_delay_sec"]))
-            cfg["load_delay_sec"] = max(3.0, min(120.0, delay))
-        except (TypeError, ValueError):
-            pass
+        delay = _finite_float(raw.get("load_delay_sec"), cfg["load_delay_sec"])
+        cfg["load_delay_sec"] = max(3.0, min(120.0, delay))
         if "vip_server_url" in raw:
             cfg["vip_server_url"] = str(raw.get("vip_server_url", "") or "").strip()
         if "auto_relaunch_enabled" in raw:
             cfg["auto_relaunch_enabled"] = bool(raw["auto_relaunch_enabled"])
-        try:
-            relaunch_delay = int(round(float(raw.get("relaunch_load_delay", cfg["relaunch_load_delay"]))))
-            cfg["relaunch_load_delay"] = max(5, min(120, relaunch_delay))
-        except (TypeError, ValueError):
-            pass
+        relaunch_delay = _finite_float(raw.get("relaunch_load_delay"), cfg["relaunch_load_delay"])
+        cfg["relaunch_load_delay"] = round(max(5, min(120, relaunch_delay)))
         for key in ("auto_start_afk", "auto_start_macro", "soft_reconnect"):
             if key in raw:
                 cfg[key] = bool(raw[key])
@@ -204,16 +213,10 @@ class ConfigManager:
         activation_mode = str(raw.get("activation_mode", cfg["activation_mode"])).strip().lower()
         if activation_mode in ("toggle", "hold"):
             cfg["activation_mode"] = activation_mode
-        try:
-            min_ms = max(10, int(raw.get("min_ms", cfg["min_ms"])))
-            cfg["min_ms"] = min_ms
-        except (TypeError, ValueError):
-            pass
-        try:
-            max_ms = max(cfg["min_ms"], int(raw.get("max_ms", cfg["max_ms"])))
-            cfg["max_ms"] = max_ms
-        except (TypeError, ValueError):
-            cfg["max_ms"] = max(cfg["min_ms"], int(cfg["max_ms"]))
+        min_ms = _config_int(raw.get("min_ms"), cfg["min_ms"])
+        max_ms = _config_int(raw.get("max_ms"), cfg["max_ms"])
+        cfg["min_ms"] = max(10, min(5000, min_ms))
+        cfg["max_ms"] = max(cfg["min_ms"], min(5000, max_ms))
         if "only_roblox" in raw:
             cfg["only_roblox"] = bool(raw["only_roblox"])
         return cfg
@@ -229,17 +232,18 @@ class ConfigManager:
 
     def _atomic_write(self, payload: dict[str, Any]) -> Path:
         with self._lock:
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_path = self.config_path.with_name(
                 f"{self.config_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
             )
             try:
+                self.config_path.parent.mkdir(parents=True, exist_ok=True)
                 tmp_path.write_text(
                     json.dumps(payload, indent=2, ensure_ascii=False),
                     encoding="utf-8",
                 )
                 os.replace(tmp_path, self.config_path)
             except Exception:
+                logger.warning("Could not write application configuration", extra=LOCAL)
                 try:
                     tmp_path.unlink(missing_ok=True)
                 except OSError:
@@ -254,10 +258,12 @@ class ConfigManager:
                 return self._default_payload()
             try:
                 raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, ValueError):
+            except (OSError, ValueError):
+                logger.warning("Could not read configuration JSON; using defaults", extra=LOCAL)
                 return self._default_payload()
 
             if not isinstance(raw, dict):
+                logger.warning("Invalid configuration root; using defaults", extra=LOCAL)
                 return self._default_payload()
 
             anti_afk_raw = raw.get("anti_afk") if isinstance(raw.get("anti_afk"), dict) else raw

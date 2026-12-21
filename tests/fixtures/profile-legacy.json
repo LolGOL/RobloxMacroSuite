@@ -1,0 +1,6 @@
+[
+  {"type": "key_down", "key": "w", "vk": 87, "scan_code": 17, "extended": false, "delay": 0},
+  {"type": "key_up", "key": "w", "vk": 87, "scan_code": 17, "extended": false, "delay": 0.15},
+  {"type": "mouse_move", "x": -40, "y": 60, "delay": 0.05},
+  {"type": "wait", "delay": 0.25}
+]

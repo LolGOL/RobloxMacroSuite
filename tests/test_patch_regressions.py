@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from http.client import IncompleteRead
 import io
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ from core.updater import (
     STAGED_EXE_FILENAME,
     TARGET_ASSET_NAME,
     UpdateDownloadWorker,
-    build_update_batch_script,
+    VerifiedUpdate,
     parse_github_release,
 )
 
@@ -81,17 +82,14 @@ class InputReleaseTests(unittest.TestCase):
             self.assertTrue(player._execute_step({"type": "mouse_down", "button": "right"}))
             self.assertFalse(player._execute_step({"type": "key_up", "key": "w", "scan_code": 17}))
             self.assertFalse(player._execute_step({"type": "mouse_up", "button": "right"}))
-            self.assertIn("w", player._held_keys)
-            self.assertIn("right", player._held_buttons)
+            self.assertTrue(player._inputs.has_inputs(player._stop_event))
 
-            with self.assertLogs("core.player", level="WARNING"):
+            with self.assertLogs("core.input_ownership", level="WARNING"):
                 player.stop()
-            self.assertIn("w", player._held_keys)
-            self.assertIn("right", player._held_buttons)
+            self.assertTrue(player._inputs.has_inputs(player._stop_event))
 
             player.stop()
-            self.assertEqual(player._held_keys, {})
-            self.assertEqual(player._held_buttons, set())
+            self.assertFalse(player._inputs.has_inputs(player._stop_event))
             self.assertEqual(key_up.call_count, 3)
             self.assertEqual(mouse_up.call_count, 3)
             key_up.assert_called_with(key_name="w", scan_code=17, extended=None, vk=None)
@@ -99,10 +97,10 @@ class InputReleaseTests(unittest.TestCase):
 
     def test_step_exception_retries_both_held_inputs(self) -> None:
         player = MacroPlayer()
-        held_by_step: dict[int, tuple[set[str], set[str]]] = {}
+        held_by_step: dict[int, bool] = {}
 
         def record_held(step: int, _cycle: int) -> None:
-            held_by_step[step] = (set(player._held_keys), set(player._held_buttons))
+            held_by_step[step] = player._inputs.has_inputs(player._stop_event)
 
         player.on_step = record_held
         steps = [
@@ -122,28 +120,10 @@ class InputReleaseTests(unittest.TestCase):
         ):
             player._run(steps, 1, False, 1.0, False, False)
 
-        self.assertEqual(held_by_step[3], ({"w"}, {"right"}))
-        self.assertEqual(held_by_step[5], (set(), set()))
+        self.assertTrue(held_by_step[3])
+        self.assertFalse(held_by_step[5])
         self.assertEqual(key_up.call_count, 2)
         self.assertEqual(mouse_up.call_count, 2)
-
-
-class UpdateRestartTests(unittest.TestCase):
-    def test_batch_starts_new_onefile_instance_with_reset_environment(self) -> None:
-        install_dir = Path("release folder")
-        current_exe = install_dir / TARGET_ASSET_NAME
-        script = build_update_batch_script(current_exe, install_dir / STAGED_EXE_FILENAME, pid=4242)
-        commands = script.splitlines()
-        launch = commands.index(":_launch")
-
-        self.assertIn("setlocal", commands[:launch])
-        self.assertEqual(commands[launch + 1 : commands.index(":_cleanup")], [
-            f'cd /d "{install_dir}"',
-            'set "PYINSTALLER_RESET_ENVIRONMENT=1"',
-            'set "_PYI_ARCHIVE_FILE="',
-            'set "_MEIPASS2="',
-            f'start "" "{current_exe}"',
-        ])
 
 
 class UpdateIntegrityTests(unittest.TestCase):
@@ -160,12 +140,12 @@ class UpdateIntegrityTests(unittest.TestCase):
 
     def _worker(
         self, target: str, *, url: str = _url, digest: str | None = None, checksum_url: str | None = None,
-    ) -> tuple[UpdateDownloadWorker, list[str], list[str]]:
+    ) -> tuple[UpdateDownloadWorker, list[VerifiedUpdate], list[str]]:
         worker = UpdateDownloadWorker(
             url, target_dir=target, min_size_bytes=2, expected_size=len(self._payload),
             asset_digest=digest, checksum_url=checksum_url,
         )
-        finished: list[str] = []
+        finished: list[VerifiedUpdate] = []
         failed: list[str] = []
         worker.download_finished.connect(finished.append)
         worker.download_failed.connect(failed.append)
@@ -178,7 +158,7 @@ class UpdateIntegrityTests(unittest.TestCase):
             open_url.assert_not_called()
             self.assertEqual(failed, [tr("set.upd_invalid_url")])
             self.assertEqual(finished, [])
-            self.assertFalse((Path(target) / STAGED_EXE_FILENAME).exists())
+            self.assertEqual(list(Path(target).iterdir()), [])
 
     def test_rejects_redirect_to_http(self) -> None:
         from urllib.request import Request
@@ -208,13 +188,17 @@ class UpdateIntegrityTests(unittest.TestCase):
             worker, finished, failed = self._worker(target, url=info.download_url, digest=info.asset_digest)
             worker.run()
             self.assertEqual(failed, [])
-            staged = Path(target) / STAGED_EXE_FILENAME
-            self.assertEqual(finished, [str(staged)])
-            self.assertEqual(staged.read_bytes(), self._payload)
+            self.assertEqual(len(finished), 1)
+            update = finished[0]
+            self.assertEqual(update.path.name, STAGED_EXE_FILENAME)
+            self.assertEqual(update.path.parent.parent, Path(target))
+            self.assertEqual(update.path.read_bytes(), self._payload)
+            self.assertEqual(update.sha256, digest.removeprefix("sha256:"))
             open_url.assert_called_once()
 
     def test_rejects_wrong_or_malformed_digest(self) -> None:
-        for digest in (f"sha256:{'0' * 64}", "sha256:invalid"):
+        valid_checksum = hashlib.sha256(self._payload).hexdigest()
+        for digest in (f"sha256:{'0' * 64}", "sha256:invalid", f"ſha256:{valid_checksum}"):
             with self.subTest(digest=digest), TemporaryDirectory() as target, mock.patch(
                 "core.updater._HTTPS_OPENER.open", return_value=self._response(self._payload)
             ):
@@ -222,7 +206,7 @@ class UpdateIntegrityTests(unittest.TestCase):
                 worker.run()
                 self.assertEqual(failed, [tr("set.upd_bad_checksum")])
                 self.assertEqual(finished, [])
-                self.assertFalse((Path(target) / STAGED_EXE_FILENAME).exists())
+                self.assertEqual(list(Path(target).iterdir()), [])
 
     def test_verifies_checksum_asset_when_digest_is_missing(self) -> None:
         checksum_url = f"{self._url}.sha256"
@@ -233,10 +217,18 @@ class UpdateIntegrityTests(unittest.TestCase):
         self.assertIsNone(info.asset_digest)
         self.assertEqual(info.checksum_url, checksum_url)
         valid_sha256 = hashlib.sha256(self._payload).hexdigest().upper()
-        for checksum, valid in ((valid_sha256, True), ("0" * 64, False), ("invalid", False)):
-            with self.subTest(checksum=checksum), TemporaryDirectory() as target:
+        for checksum_file, valid in (
+            (f"{valid_sha256}  {TARGET_ASSET_NAME}\r\n".encode("ascii"), True),
+            (f"{valid_sha256} *{TARGET_ASSET_NAME}\n".encode("ascii"), True),
+            (valid_sha256.encode("ascii"), True),
+            (f"{'0' * 64}  {TARGET_ASSET_NAME}".encode("ascii"), False),
+            (f"{valid_sha256}  wrong.exe".encode("ascii"), False),
+            (b"invalid", False),
+            (f"{valid_sha256}\n{valid_sha256}".encode("ascii"), False),
+            (b" " * 1024 + valid_sha256.encode("ascii"), False),
+        ):
+            with self.subTest(checksum_file=checksum_file[:100]), TemporaryDirectory() as target:
                 worker, finished, failed = self._worker(target, checksum_url=info.checksum_url)
-                checksum_file = f"{checksum}  {TARGET_ASSET_NAME}\r\n".encode("ascii")
                 with mock.patch("core.updater._HTTPS_OPENER.open", side_effect=[
                     self._response(checksum_file), self._response(self._payload),
                 ]) as open_url:
@@ -245,18 +237,138 @@ class UpdateIntegrityTests(unittest.TestCase):
                 self.assertEqual(urls[0], checksum_url)
                 self.assertEqual(bool(finished), valid)
                 self.assertEqual(failed, [] if valid else [tr("set.upd_bad_checksum")])
-                self.assertEqual((Path(target) / STAGED_EXE_FILENAME).exists(), valid)
+                self.assertEqual(bool(list(Path(target).iterdir())), valid)
 
-    def test_checks_size_and_mz_for_legacy_release(self) -> None:
-        for payload, valid in ((self._payload, True), (b"NO" + self._payload[2:], False), (b"MZsmall", False)):
-            with self.subTest(size=len(payload), header=payload[:2]), TemporaryDirectory() as target:
-                worker, finished, failed = self._worker(target)
-                with (
-                    mock.patch("core.updater._HTTPS_OPENER.open", return_value=self._response(payload)),
-                    self.assertLogs("core.updater", level="WARNING") as logs,
-                ):
+    def test_requires_checksum_before_staging_or_downloading(self) -> None:
+        with TemporaryDirectory() as target, mock.patch("core.updater._HTTPS_OPENER.open") as open_url:
+            worker, finished, failed = self._worker(target)
+            worker.run()
+            open_url.assert_not_called()
+            self.assertEqual(finished, [])
+            self.assertEqual(failed, [tr("set.upd_missing_checksum")])
+            self.assertEqual(list(Path(target).iterdir()), [])
+
+    def test_invalid_digest_does_not_fall_back_to_checksum_asset(self) -> None:
+        info = parse_github_release({"tag_name": "v2", "assets": [
+            {"name": TARGET_ASSET_NAME, "browser_download_url": self._url, "digest": ""},
+            {"name": f"{TARGET_ASSET_NAME}.sha256", "browser_download_url": f"{self._url}.sha256"},
+        ]})
+        with TemporaryDirectory() as target, mock.patch("core.updater._HTTPS_OPENER.open") as open_url:
+            worker, finished, failed = self._worker(target, digest=info.asset_digest, checksum_url=info.checksum_url)
+            worker.run()
+            open_url.assert_not_called()
+            self.assertEqual(failed, [tr("set.upd_bad_checksum")])
+            self.assertEqual(finished, [])
+            self.assertEqual(list(Path(target).iterdir()), [])
+
+    def test_rejects_non_https_and_incomplete_checksum_responses(self) -> None:
+        for https in (False, True):
+            with self.subTest(https=https), TemporaryDirectory() as target:
+                checksum_url = f"{self._url}.sha256"
+                if not https:
+                    checksum_url = checksum_url.replace("https:", "http:")
+                worker, finished, failed = self._worker(target, checksum_url=checksum_url)
+                data = hashlib.sha256(self._payload).hexdigest().encode("ascii")
+                response = self._response(data)
+                response.headers["Content-Length"] = str(len(data) + 12)
+                with mock.patch("core.updater._HTTPS_OPENER.open", return_value=response) as open_url:
                     worker.run()
-                self.assertIn("no SHA-256 checksum", logs.output[0])
-                self.assertEqual(bool(finished), valid)
-                self.assertEqual(bool(failed), not valid)
-                self.assertEqual((Path(target) / STAGED_EXE_FILENAME).exists(), valid)
+                self.assertEqual(open_url.call_count, int(https))
+                expected = "set.upd_bad_checksum" if https else "set.upd_invalid_url"
+                self.assertEqual(failed, [tr(expected)])
+                self.assertEqual(finished, [])
+                self.assertEqual(list(Path(target).iterdir()), [])
+
+    def test_corrupt_payload_and_stream_size_limit_still_apply(self) -> None:
+        cases = (
+            (b"NO" + self._payload[2:], len(self._payload), {}, "set.upd_bad_payload"),
+            (self._payload, len(self._payload) - 1, {}, "set.upd_too_large"),
+            (self._payload, len(self._payload) + 1, {"Content-Length": "999999"}, "set.upd_too_large"),
+        )
+        for data, max_size, headers, error in cases:
+            with self.subTest(error=error, headers=headers), TemporaryDirectory() as target:
+                worker = UpdateDownloadWorker(
+                    self._url, target_dir=target, min_size_bytes=2, max_size_bytes=max_size,
+                    asset_digest=f"sha256:{hashlib.sha256(data).hexdigest()}",
+                )
+                response = self._response(data)
+                response.headers = headers
+                finished, failed = [], []
+                worker.download_finished.connect(finished.append)
+                worker.download_failed.connect(failed.append)
+                with mock.patch("core.updater._HTTPS_OPENER.open", return_value=response):
+                    worker.run()
+                self.assertEqual(finished, [])
+                self.assertEqual(failed, [tr(error)])
+                self.assertEqual(list(Path(target).iterdir()), [])
+
+    def test_incomplete_http_read_cleans_partial_stage(self) -> None:
+        digest = f"sha256:{hashlib.sha256(self._payload).hexdigest()}"
+        with TemporaryDirectory() as target:
+            worker, finished, failed = self._worker(target, digest=digest)
+            response = self._response(self._payload)
+            response.read.side_effect = [self._payload[:4], IncompleteRead(b"partial", 100)]
+            with mock.patch("core.updater._HTTPS_OPENER.open", return_value=response):
+                worker.run()
+            self.assertEqual(finished, [])
+            self.assertIn("IncompleteRead", failed[0])
+            self.assertEqual(list(Path(target).iterdir()), [])
+
+    def test_cancel_cleans_partial_stage_without_publishing_failure(self) -> None:
+        digest = f"sha256:{hashlib.sha256(self._payload).hexdigest()}"
+        with TemporaryDirectory() as target:
+            worker, finished, failed = self._worker(target, digest=digest)
+            response = self._response(self._payload)
+
+            def cancel_read(_limit: int) -> bytes:
+                worker.cancel()
+                return self._payload[:4]
+
+            response.read.side_effect = cancel_read
+            with (
+                mock.patch("core.updater._HTTPS_OPENER.open", return_value=response),
+                mock.patch.object(worker, "requestInterruption") as request,
+                mock.patch.object(worker, "isInterruptionRequested", side_effect=lambda: request.called),
+            ):
+                worker.run()
+            response.close.assert_called_once()
+            self.assertEqual(finished, [])
+            self.assertEqual(failed, [])
+            self.assertEqual(list(Path(target).iterdir()), [])
+
+    def test_cancel_after_download_disposes_unclaimed_stage_only(self) -> None:
+        digest = f"sha256:{hashlib.sha256(self._payload).hexdigest()}"
+        for claimed in (False, True):
+            with self.subTest(claimed=claimed), TemporaryDirectory() as target:
+                worker, finished, failed = self._worker(target, digest=digest)
+                with mock.patch("core.updater._HTTPS_OPENER.open", return_value=self._response(self._payload)):
+                    worker.run()
+                self.assertEqual(failed, [])
+                update = finished[0]
+                if claimed:
+                    self.assertTrue(worker.take_verified_update(update))
+                worker.cancel()
+                self.assertEqual(update.path.exists(), claimed)
+                self.assertFalse(worker.take_verified_update(update))
+
+    def test_staging_error_leaves_current_file_and_allows_retry(self) -> None:
+        digest = f"sha256:{hashlib.sha256(self._payload).hexdigest()}"
+        with TemporaryDirectory() as target:
+            current = Path(target) / TARGET_ASSET_NAME
+            current.write_bytes(b"old executable")
+            worker, finished, failed = self._worker(target, digest=digest)
+            with (
+                mock.patch("core.updater.tempfile.mkdtemp", side_effect=PermissionError("denied")),
+                mock.patch("core.updater._HTTPS_OPENER.open") as open_url,
+            ):
+                worker.run()
+                open_url.assert_not_called()
+            self.assertEqual(finished, [])
+            self.assertEqual(failed, [tr("set.upd_stage_failed", err="denied")])
+            self.assertEqual(list(Path(target).iterdir()), [current])
+            worker, finished, failed = self._worker(target, digest=digest)
+            with mock.patch("core.updater._HTTPS_OPENER.open", return_value=self._response(self._payload)):
+                worker.run()
+            self.assertEqual(failed, [])
+            self.assertEqual(finished[0].path.read_bytes(), self._payload)
+            self.assertEqual(current.read_bytes(), b"old executable")

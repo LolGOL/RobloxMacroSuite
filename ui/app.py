@@ -205,6 +205,7 @@ class RobloxMacroApp(QMainWindow):
 
         self.controller.statusChanged.connect(self._set_status_text)
         self.controller.toastRequested.connect(self.toast.show_toast)
+        self.controller.recordingConfirmationRequested.connect(self._confirm_recording)
         self.controller.stateChanged.connect(self._update_status_indicators)
         self.controller.playbackStep.connect(self._on_hud_playback_step)
         self.controller.inactivityUpdated.connect(self._on_hud_inactivity)
@@ -212,6 +213,16 @@ class RobloxMacroApp(QMainWindow):
         self.controller.watchdogStatusChanged.connect(self.utilities_tab.set_watchdog_status)
         self.controller.uipiBlocked.connect(self._on_uipi_blocked)
         language_changed.connect(self.retranslate_ui)
+
+    def _confirm_recording(self, revision: int) -> None:
+        if not self.isVisible() or self.isMinimized():
+            self.restore_from_tray()
+        self.modal_overlay.ask_confirm(
+            tr("macro.dlg_unsaved_title"),
+            tr("macro.dlg_record_replace_msg"),
+            ok_text=tr("macro.dlg_record_replace_ok"),
+            on_confirm=lambda: self.controller.start_recording(revision),
+        )
 
     def retranslate_ui(self, _lang: str | None = None) -> None:
         self.setWindowTitle(f"{tr('app.title')} v{APP_VERSION}")

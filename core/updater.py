@@ -1,15 +1,14 @@
-"""GitHub Releases update checker, downloader, and Windows self-replacing updater."""
+"""GitHub Releases update checker and verified executable downloader."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+from http.client import HTTPException
 import json
 import logging
-import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
 import threading
@@ -26,7 +25,9 @@ from core.version import APP_VERSION, GITHUB_REPO
 logger = logging.getLogger(__name__)
 
 TARGET_ASSET_NAME = "RobloxMacroSuite.exe"
+CHECKSUM_ASSET_NAME = "RobloxMacroSuite.exe.sha256"
 STAGED_EXE_FILENAME = "RobloxMacroSuite.exe.new"
+STAGING_PREFIX = ".rms-update-"
 MIN_UPDATE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_UPDATE_SIZE_BYTES = 250 * 1024 * 1024  # 250 MB
 REQUEST_TIMEOUT_SEC = 8
@@ -34,8 +35,10 @@ USER_AGENT = "RobloxMacroSuite"
 _MAX_CHECKSUM_BYTES = 1024
 
 _SEMVER_CORE_RE = re.compile(r"^[vV]?\s*(\d+(?:\.\d+)*)(.*)$")
-_GITHUB_DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})", re.IGNORECASE)
-_CHECKSUM_FILE_RE = re.compile(r"([0-9a-fA-F]{64})(?:[ \t]+[^\r\n]+)?")
+_GITHUB_DIGEST_RE = re.compile(r"sha256:([0-9a-f]{64})", re.IGNORECASE | re.ASCII)
+_CHECKSUM_FILE_RE = re.compile(
+    rf"([0-9a-f]{{64}})(?:[ \t]+\*?{re.escape(TARGET_ASSET_NAME)})?", re.IGNORECASE,
+)
 
 
 def _require_https(url: str) -> None:
@@ -72,6 +75,30 @@ class UpdateInfo:
     html_url: str = ""
     asset_digest: str | None = None
     checksum_url: str | None = None
+
+
+@dataclass(frozen=True)
+class VerifiedUpdate:
+    path: Path
+    sha256: str
+
+    def is_staging_path(self) -> bool:
+        directory = self.path.parent
+        return (
+            self.path.name == STAGED_EXE_FILENAME
+            and directory.name.startswith(STAGING_PREFIX)
+            and not directory.is_symlink()
+            and not directory.is_junction()
+        )
+
+    def discard(self) -> None:
+        if not self.is_staging_path():
+            return
+        try:
+            self.path.unlink(missing_ok=True)
+            self.path.parent.rmdir()
+        except OSError:
+            logger.warning("Could not clean update staging at %s", self.path.parent, exc_info=True)
 
 
 def _parse_semver(version_str: str) -> tuple[tuple[int, ...], str] | None:
@@ -176,7 +203,9 @@ def parse_github_release(
             if digest is not None:
                 asset_digest = str(digest)
             else:
-                checksum_name = f"{found_name}.sha256".lower()
+                checksum_name = (
+                    CHECKSUM_ASSET_NAME if asset_name == TARGET_ASSET_NAME else f"{found_name}.sha256"
+                ).casefold()
                 for asset in assets:
                     if isinstance(asset, dict) and str(asset.get("name") or "").strip().lower() == checksum_name:
                         checksum_url = str(asset.get("browser_download_url") or "").strip()
@@ -277,7 +306,7 @@ class UpdateCheckWorker(QThread):
             else:
                 self.check_failed.emit(f"HTTP {exc.code}: {reason}")
             return
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError, OSError) as exc:
+        except (HTTPException, ValueError, OSError) as exc:
             if self.isInterruptionRequested():
                 return
             self.check_failed.emit(str(exc) or type(exc).__name__)
@@ -299,7 +328,7 @@ class UpdateDownloadWorker(QThread):
     """Background QThread downloading the updated executable next to sys.executable."""
 
     progress_changed = Signal(int)
-    download_finished = Signal(str)
+    download_finished = Signal(object)
     download_failed = Signal(str)
 
     def __init__(
@@ -320,39 +349,45 @@ class UpdateDownloadWorker(QThread):
         self.expected_size = max(0, int(expected_size or 0))
         self.asset_digest = asset_digest
         self.checksum_url = checksum_url
-        self._explicit_target_dir = target_dir is not None
         self.target_dir = Path(target_dir) if target_dir is not None else Path(sys.executable).resolve().parent
         self.timeout = float(timeout)
         self.min_size_bytes = int(min_size_bytes)
         self.max_size_bytes = int(max_size_bytes)
         self._lock = threading.Lock()
         self._active_response: Any = None
+        self._pending_update: VerifiedUpdate | None = None
 
     def cancel(self) -> None:
         self.requestInterruption()
         with self._lock:
             resp = self._active_response
+            pending = self._pending_update
+            self._pending_update = None
+        if pending is not None:
+            pending.discard()
         if resp is not None:
             try:
                 resp.close()
             except Exception as exc:
                 logger.debug("Error closing update download response on cancel: %s", exc)
 
+    def take_verified_update(self, update: VerifiedUpdate) -> bool:
+        """Transfer cleanup responsibility from the worker to the installer."""
+        with self._lock:
+            if self._pending_update is not update:
+                return False
+            self._pending_update = None
+            return True
+
     def _resolve_staged_path(self) -> Path:
         try:
             self.target_dir.mkdir(parents=True, exist_ok=True)
-            candidate = self.target_dir / STAGED_EXE_FILENAME
-            with candidate.open("wb"):
-                pass
-            return candidate
-        except PermissionError:
-            if self._explicit_target_dir:
-                raise
-            fallback_dir = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "RobloxMacroSuite"
-            fallback_dir.mkdir(parents=True, exist_ok=True)
-            return fallback_dir / STAGED_EXE_FILENAME
+            directory = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=self.target_dir))
+        except OSError as exc:
+            raise OSError(tr("set.upd_stage_failed", err=exc)) from exc
+        return directory / STAGED_EXE_FILENAME
 
-    def _expected_sha256(self) -> str | None:
+    def _expected_sha256(self) -> str:
         if self.asset_digest is not None:
             match = _GITHUB_DIGEST_RE.fullmatch(self.asset_digest)
         elif self.checksum_url is not None:
@@ -362,7 +397,12 @@ class UpdateDownloadWorker(QThread):
                 with self._lock:
                     self._active_response = response
                 try:
+                    if self.isInterruptionRequested():
+                        raise InterruptedError("Download cancelled")
                     raw = response.read(_MAX_CHECKSUM_BYTES + 1)
+                    length = response.headers.get("Content-Length") if response.headers else None
+                    if length and length.isdecimal() and len(raw) != int(length):
+                        raise ValueError(tr("set.upd_bad_checksum"))
                 finally:
                     with self._lock:
                         self._active_response = None
@@ -372,24 +412,26 @@ class UpdateDownloadWorker(QThread):
                 else None
             )
         else:
-            logger.warning("Release has no SHA-256 checksum; checking update size and MZ header only")
-            return None
+            raise ValueError(tr("set.upd_missing_checksum"))
 
         if match is None:
             raise ValueError(tr("set.upd_bad_checksum"))
         return match[1].lower()
 
     def run(self) -> None:
-        staged_path: Path | None = None
+        update: VerifiedUpdate | None = None
         try:
             _require_https(self.download_url)
             self.progress_changed.emit(0)
             expected_sha256 = self._expected_sha256()
             if self.isInterruptionRequested():
                 return
+            if self.expected_size > self.max_size_bytes:
+                raise ValueError(tr("set.upd_too_large"))
             sha256 = hashlib.sha256()
             request = urllib.request.Request(self.download_url, headers={"User-Agent": USER_AGENT})
             staged_path = self._resolve_staged_path()
+            update = VerifiedUpdate(staged_path, expected_sha256)
             with _HTTPS_OPENER.open(request, timeout=self.timeout) as response:
                 with self._lock:
                     self._active_response = response
@@ -403,7 +445,7 @@ class UpdateDownloadWorker(QThread):
                     last_pct = 0
                     head_sample = b""
 
-                    with staged_path.open("wb") as fh:
+                    with staged_path.open("xb") as fh:
                         while True:
                             if self.isInterruptionRequested():
                                 raise InterruptedError("Download cancelled")
@@ -416,10 +458,9 @@ class UpdateDownloadWorker(QThread):
                             if downloaded > self.max_size_bytes:
                                 raise ValueError(tr("set.upd_too_large"))
                             fh.write(chunk)
-                            if expected_sha256 is not None:
-                                sha256.update(chunk)
+                            sha256.update(chunk)
                             if total_size > 0:
-                                pct = min(100, int((downloaded * 100) / total_size))
+                                pct = min(99, downloaded * 100 // total_size)
                                 if pct != last_pct:
                                     last_pct = pct
                                     self.progress_changed.emit(pct)
@@ -438,106 +479,19 @@ class UpdateDownloadWorker(QThread):
                 raise ValueError(
                     f"Downloaded file is too small ({actual_size} bytes <= {self.min_size_bytes} bytes)"
                 )
-            if expected_sha256 is not None and sha256.hexdigest() != expected_sha256:
+            if sha256.hexdigest() != expected_sha256:
                 raise ValueError(tr("set.upd_bad_checksum"))
-            if self.isInterruptionRequested():
-                raise InterruptedError("Download cancelled")
+            with self._lock:
+                if self.isInterruptionRequested():
+                    return
+                self._pending_update = ready = update
+                update = None
 
             self.progress_changed.emit(100)
-            self.download_finished.emit(str(staged_path))
-        except (OSError, ValueError) as exc:
-            if staged_path is not None:
-                staged_path.unlink(missing_ok=True)
+            self.download_finished.emit(ready)
+        except (HTTPException, OSError, ValueError) as exc:
             if not self.isInterruptionRequested():
                 self.download_failed.emit(str(exc) or type(exc).__name__)
-
-
-def _escape_batch_path(path_value: str | Path) -> str:
-    """Sanitize and escape '%' -> '%%' for safe double-quoted use inside Windows .bat."""
-    return (
-        str(path_value)
-        .replace('"', "")
-        .replace("\r", "")
-        .replace("\n", "")
-        .replace("%", "%%")
-    )
-
-
-def build_update_batch_script(
-    current_exe: str | Path,
-    staged_exe: str | Path,
-    pid: int,
-) -> str:
-    """Generate a self-deleting Windows batch script to swap executables and relaunch."""
-    current_path = Path(str(current_exe).replace('"', "").replace("\r", "").replace("\n", ""))
-    current_str = _escape_batch_path(current_path)
-    staged_str = _escape_batch_path(staged_exe)
-    work_dir_str = _escape_batch_path(current_path.parent)
-    return (
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        "setlocal\r\n"
-        f"rem Wait ~2 seconds for PID {int(pid)} to exit\r\n"
-        "set /a _tries=0\r\n"
-        ":_retry\r\n"
-        "ping -n 3 127.0.0.1 >nul\r\n"
-        f'move /Y "{staged_str}" "{current_str}" >nul 2>&1\r\n'
-        "if not errorlevel 1 goto _launch\r\n"
-        "set /a _tries+=1\r\n"
-        "if %_tries% LSS 5 goto _retry\r\n"
-        "goto _cleanup\r\n"
-        ":_launch\r\n"
-        f'cd /d "{work_dir_str}"\r\n'
-        # The new EXE uses the same path and must unpack into its own _MEI directory.
-        'set "PYINSTALLER_RESET_ENVIRONMENT=1"\r\n'
-        'set "_PYI_ARCHIVE_FILE="\r\n'  # PyInstaller 6.9 predates the reset flag.
-        'set "_MEIPASS2="\r\n'  # Older bootloaders use this extraction path.
-        f'start "" "{current_str}"\r\n'
-        ":_cleanup\r\n"
-        '(goto) 2>nul & del "%~f0"\r\n'
-    )
-
-
-def apply_windows_update_and_restart(staged_exe_path: str) -> bool:
-    """Stage a self-deleting Windows .bat updater for frozen .exe builds and launch it hidden."""
-    if not getattr(sys, "frozen", False):
-        return False
-
-    staged_path = Path(staged_exe_path)
-    if not staged_path.is_file():
-        return False
-
-    current_exe = Path(sys.executable).resolve()
-    script_text = build_update_batch_script(
-        current_exe=current_exe,
-        staged_exe=staged_path.resolve(),
-        pid=os.getpid(),
-    )
-
-    temp_dir = Path(os.environ.get("TEMP") or tempfile.gettempdir())
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    fd, bat_name = tempfile.mkstemp(prefix="rms_update_", suffix=".bat", dir=str(temp_dir))
-    bat_path = Path(bat_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(script_text)
-    except Exception:
-        bat_path.unlink(missing_ok=True)
-        raise
-
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    bat_str = str(bat_path)
-    if any(ch in bat_str for ch in "&|^()"):
-        subprocess.Popen(
-            ["cmd.exe", "/c", bat_path.name],
-            cwd=str(bat_path.parent),
-            creationflags=creationflags,
-            close_fds=True,
-        )
-    else:
-        subprocess.Popen(
-            ["cmd.exe", "/c", bat_str],
-            creationflags=creationflags,
-            close_fds=True,
-        )
-    return True
+        finally:
+            if update is not None:
+                update.discard()

@@ -1,0 +1,33 @@
+{
+  "name": "synthetic-v1",
+  "version": 1,
+  "settings": {
+    "loops": 2,
+    "infinite": false,
+    "speed": 1.25,
+    "randomize_timing": false,
+    "record_mouse_move": true,
+    "relative_mouse_mode": false,
+    "smooth_mouse": true,
+    "example_setting": {"value": 7}
+  },
+  "example_metadata": ["synthetic"],
+  "steps": [
+    {"type": "key_down", "key": "space", "delay": 0},
+    {"type": "key_up", "key": "space", "delay": 0.1},
+    {"type": "mouse_move", "coord_mode": "window_rel", "rel_x": 0.25, "rel_y": 0.75,
+     "x": 120, "y": -20, "delay": 0.05, "example_extension": {"value": true}},
+    {"type": "mouse_move_rel", "dx": -5, "dy": 3, "delay": 0.01},
+    {"type": "mouse_down", "button": "x1", "x": 120, "y": -20, "delay": 0},
+    {"type": "mouse_up", "button": "x1", "x": 120, "y": -20, "delay": 0.05},
+    {"type": "mouse_scroll", "dx": 0, "dy": -1, "x": 120, "y": -20, "delay": 0},
+    {"type": "wait", "delay": 0.25},
+    {"type": "wait_pixel", "coord_mode": "screen_abs", "x": -12, "y": 40,
+     "rgb": [20, 100, 200], "tolerance": 8, "condition": "match", "timeout_sec": 1.5, "on_timeout": "stop"},
+    {"type": "click_image", "template_size": [8, 8], "threshold": 0.9, "timeout_sec": 2,
+     "on_timeout": "continue", "fast_mode": true, "action_type": "key", "key_name": "space",
+     "template_b64": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAgklEQVR4nAXBgQAEMRADwCAcwiIUIQhFCEIRglCEIBRhER5hUX4GAAofUcIyGOyGBgeor6pYS0XXTqnrTBlgFRdJcZsKT9PDC2iVSG1J1oncuqMAZnnTko/t+LYzfkB2RcxR7NwknTdpoFV92FZfd9Kvu6d/wJwac64mnpfpnt/M/AHuP1QBUCudAAAAAABJRU5ErkJggg=="},
+    {"type": "wait_image", "template_size": [8, 8], "timeout_sec": 0, "on_timeout": "stop",
+     "template_b64": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAgklEQVR4nAXBgQAEMRADwCAcwiIUIQhFCEIRglCEIBRhER5hUX4GAAofUcIyGOyGBgeor6pYS0XXTqnrTBlgFRdJcZsKT9PDC2iVSG1J1oncuqMAZnnTko/t+LYzfkB2RcxR7NwknTdpoFV92FZfd9Kvu6d/wJwac64mnpfpnt/M/AHuP1QBUCudAAAAAABJRU5ErkJggg=="}
+  ]
+}

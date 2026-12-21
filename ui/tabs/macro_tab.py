@@ -27,6 +27,7 @@ from backend.hotkeys import format_hotkey_badge
 from backend.qt_bridge import BackendController
 from backend.service import format_step_params, format_step_tooltip, get_step_type_label
 from core.i18n import language_changed, tr
+from core.step_types import SUPPORTED_STEP_TYPES
 from ui.theme import TOKENS, make_mono_font, refresh_style
 from ui.widgets import (
     AnimatedToggleSwitch,
@@ -54,6 +55,7 @@ class MacroTab(QWidget):
         self.manual_modal = manual_modal
         self._syncing = False
         self._last_synced_revision = -1
+        self._was_recording = False
 
         self._build_ui()
         self._connect_signals()
@@ -534,11 +536,15 @@ class MacroTab(QWidget):
                 w.setEnabled(not busy)
 
             rev = self.service.state_revision
-            if not is_rec and (rev != self._last_synced_revision or self.steps_table.rowCount() != len(self.service.steps)):
+            if is_rec and not self._was_recording:
+                self.steps_table.setRowCount(0)
+                self.steps_badge.setText(tr("macro.steps_badge", count=0))
+            elif not is_rec and (rev != self._last_synced_revision or self.steps_table.rowCount() != len(self.service.steps)):
                 self._last_synced_revision = rev
                 self.rebuild_steps_table()
             elif not is_play and not is_rec:
                 self.steps_badge.setText(tr("macro.steps_badge", count=len(self.service.steps)))
+            self._was_recording = is_rec
         finally:
             self._syncing = False
 
@@ -715,13 +721,16 @@ class MacroTab(QWidget):
         param_item.setFlags(ro_flags)
         param_item.setToolTip(format_step_tooltip(step))
 
-        try:
-            delay_val = float(step.get("delay", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            delay_val = 0.0
-        delay_item = QTableWidgetItem(f"{delay_val:.4f}")
+        delay_item = QTableWidgetItem("—")
         delay_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        delay_item.setFlags(ro_flags | Qt.ItemFlag.ItemIsEditable)
+        delay_item.setFlags(ro_flags)
+        if step.get("type") in SUPPORTED_STEP_TYPES:
+            try:
+                delay_val = float(step.get("delay", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                delay_val = 0.0
+            delay_item.setText(f"{delay_val:.4f}")
+            delay_item.setFlags(ro_flags | Qt.ItemFlag.ItemIsEditable)
 
         self.steps_table.setItem(row, 0, num_item)
         self.steps_table.setItem(row, 1, act_item)
@@ -776,13 +785,21 @@ class MacroTab(QWidget):
         if not rows:
             return
         idx = rows[0]
-        if 0 <= idx < len(self.service.steps):
+        if 0 <= idx < len(self.service.steps) and self.service.steps[idx].get("type") in SUPPORTED_STEP_TYPES:
             self.delay_spin.setValue(float(self.service.steps[idx].get("delay", 0.0)))
 
     def _apply_delay_edit(self) -> None:
         rows = self._selected_indices()
         if not rows:
             self.controller.toastRequested.emit(tr("macro.toast_select_steps"), "warning")
+            return
+        rows = [
+            row for row in rows
+            if 0 <= row < len(self.service.steps)
+            and self.service.steps[row].get("type") in SUPPORTED_STEP_TYPES
+        ]
+        if not rows:
+            self.controller.toastRequested.emit(tr("macro.toast_edit_unsupported"), "info")
             return
         raw_val = float(self.delay_spin.value())
         updated = self.service.update_step_delay(rows, raw_val)
@@ -834,6 +851,8 @@ class MacroTab(QWidget):
             return
         row = item.row()
         if not (0 <= row < len(self.service.steps)):
+            return
+        if self.service.steps[row].get("type") not in SUPPORTED_STEP_TYPES:
             return
         raw_text = item.text().replace(",", ".").strip()
         try:
